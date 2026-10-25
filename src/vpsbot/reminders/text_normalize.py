@@ -22,7 +22,11 @@ _AMPM_TRAILING_PERIOD = re.compile(
     re.I,
 )
 # dateparser does not treat these as "tomorrow", so "tmr at 1am" never anchors.
-_TOMORROW_SLANG = re.compile(r"\b(?:tmr|tmrw|tmw|tomorow|tommorow|tommorrow)\b", re.I)
+# tom+or+ow+ covers tomorrow, tomorow, tommorow, tommorrow, and tomorroww.
+_TOMORROW_SLANG = re.compile(
+    r"\b(?:tmr+w?|tmw|2mor+ow?|tomarrow|tomorro|tom+or+ow+)\b",
+    re.I,
+)
 
 
 def normalize_reminder_text(text: str) -> str:

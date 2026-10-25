@@ -80,7 +80,7 @@ _TIME_TOKEN = re.compile(
     r"\b(?P<t>(?:\d{1,2}:\d{2}|\d{1,2}\.\d{2}|\d{3,4}|\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?))\b",
     re.I,
 )
-_DAY_ANCHOR = re.compile(r"\b(today|tomorrow)\b", re.I)
+_DAY_ANCHOR = re.compile(r"\b(today|tomorrow|tonight)\b", re.I)
 # search_dates drops or splits these ("13 october 2026 6am" -> nothing, or
 # "2026" + "6am" read as 11 June). dateparser.parse on the span itself is reliable.
 _MONTH_NAME = (
@@ -250,7 +250,11 @@ def _explicit_day_anchor(text: str) -> str | None:
     match = _DAY_ANCHOR.search(text)
     if not match:
         return None
-    return match.group(1).lower()
+    word = match.group(1).lower()
+    # "tonight" is today. dateparser otherwise reads it as the current minute.
+    if word == "tonight":
+        return "today"
+    return word
 
 
 def _day_anchor_in_text(text: str) -> str:
@@ -414,9 +418,11 @@ def _parse_anchor_datetime(text: str, tz_name: str, now_utc: datetime | None = N
                 return to_utc(anchored + timedelta(days=1), tz_name)
             if (
                 anchored_utc <= now_cmp
+                and not use_calendar
                 and _explicit_day_anchor(working) == "today"
-                and _matches_are_clock_only(matches, token)
             ):
+                # search_dates reads "today 10am" as the current minute once
+                # 10am has passed. Keep the clock the user typed.
                 return to_utc(anchored, tz_name)
 
     if not matches:
@@ -556,7 +562,8 @@ def _explicit_day_phrase(text: str) -> str | None:
         return span
     match = _DAY_ANCHOR.search(text)
     if match:
-        return match.group(0)
+        word = match.group(1).lower()
+        return "today" if word == "tonight" else word
     match = _WEEKDAY_NAME.search(text)
     if match:
         return match.group(0)

@@ -196,8 +196,15 @@ def test_friday_5pm_ignores_now_in_the_task():
 
 def test_explicit_today_past_clock_stays_rejected():
     now = datetime(2026, 10, 4, 16, 4, tzinfo=ZoneInfo("UTC"))
-    with pytest.raises(ParseError, match="in the past"):
+    with pytest.raises(ParseError, match="01:00"):
         parse_reminder_text("today at 1am", "UTC", now_utc=now)
+
+
+def test_today_past_clock_is_not_reported_as_now():
+    # 23:07 SGT. search_dates reads "today 10am" as 23:07; the error must say 10:00.
+    now = datetime(2026, 10, 25, 15, 7, tzinfo=ZoneInfo("UTC"))
+    with pytest.raises(ParseError, match="10:00"):
+        parse_reminder_text("today 10am", "Asia/Singapore", now_utc=now)
 
 
 def test_parse_daily_recurrence():
@@ -318,6 +325,25 @@ def test_bare_time_before_a_named_day_stays_today():
         (22, 11),
         (23, 12),
         (23, 13),
+    ]
+
+
+def test_tonight_and_misspelled_tomorrow_are_two_future_times():
+    # 23:07 SGT on Sunday 25 Oct 2026, matching the failed chat message.
+    now = datetime(2026, 10, 25, 15, 7, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_multi_time_reminders(
+        "@rionananaaa help chris compare the before and after images "
+        "1150pm tonight, tomorow 10am",
+        "Asia/Singapore",
+        now_utc=now,
+    )
+    assert parsed is not None
+    assert {item.message for item in parsed} == {
+        "@rionananaaa help chris compare the before and after images"
+    }
+    assert [(_local(item).day, _local(item).hour, _local(item).minute) for item in parsed] == [
+        (25, 23, 50),
+        (26, 10, 0),
     ]
 
 
