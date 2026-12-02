@@ -347,6 +347,80 @@ def test_tonight_and_misspelled_tomorrow_are_two_future_times():
     ]
 
 
+def test_this_sat_is_coming_saturday_not_today():
+    # Thursday 3 Dec 2026, 00:04 SGT. 10am today is still ahead, and "this sat"
+    # must be Saturday 5 Dec rather than today.
+    now = datetime(2026, 12, 2, 16, 4, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_reminder_text(
+        "this sat 10am print all documents required "
+        "(OBB train tickets, copies of passport, visa etc)",
+        "Asia/Singapore",
+        now_utc=now,
+    )
+    local = _local(parsed)
+    assert (local.year, local.month, local.day, local.hour, local.minute) == (
+        2026,
+        12,
+        5,
+        10,
+        0,
+    )
+    assert local.strftime("%A") == "Saturday"
+    assert parsed.message == (
+        "print all documents required (OBB train tickets, copies of passport, visa etc)"
+    )
+
+
+def test_bare_weekday_is_not_today_when_todays_clock_is_still_ahead():
+    # Monday 5 Oct 2026, 09:00 SGT. Today's 5pm has not passed; Friday still wins.
+    now = datetime(2026, 10, 5, 1, 0, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_reminder_text("friday 5pm print docs", "Asia/Singapore", now_utc=now)
+    local = _local(parsed)
+    assert (local.year, local.month, local.day, local.hour) == (2026, 10, 9, 17)
+    assert local.strftime("%A") == "Friday"
+    assert parsed.message == "print docs"
+
+
+def test_next_weekday_is_the_following_week():
+    # Thursday 3 Dec 2026. "next sat" is 12 Dec, not the Saturday in two days.
+    now = datetime(2026, 12, 2, 16, 4, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_reminder_text("next sat 10am print docs", "Asia/Singapore", now_utc=now)
+    local = _local(parsed)
+    assert (local.year, local.month, local.day, local.hour) == (2026, 12, 12, 10)
+    assert local.strftime("%A") == "Saturday"
+    assert parsed.message == "print docs"
+
+
+def test_named_weekday_rolls_forward_after_that_clock_has_passed():
+    # Saturday 5 Dec 2026, 11:00 SGT. "this sat 10am" is next Saturday.
+    now = datetime(2026, 12, 5, 3, 0, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_reminder_text("this sat 10am print docs", "Asia/Singapore", now_utc=now)
+    local = _local(parsed)
+    assert (local.year, local.month, local.day, local.hour) == (2026, 12, 12, 10)
+    assert local.strftime("%A") == "Saturday"
+
+
+def test_weekday_inside_the_task_does_not_move_the_day():
+    now = datetime(2026, 12, 2, 16, 4, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_reminder_text(
+        "discuss the monday meeting at 10am",
+        "Asia/Singapore",
+        now_utc=now,
+    )
+    local = _local(parsed)
+    assert (local.year, local.month, local.day, local.hour) == (2026, 12, 3, 10)
+    assert "monday" in parsed.message
+
+
+def test_every_weekday_abbrev_starts_on_that_weekday():
+    now = datetime(2026, 12, 2, 16, 4, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_reminder_text("every sat at 10am water", "Asia/Singapore", now_utc=now)
+    local = _local(parsed)
+    assert parsed.recurrence.value == "weekly"
+    assert (local.year, local.month, local.day, local.hour) == (2026, 12, 5, 10)
+    assert parsed.message == "water"
+
+
 def test_multi_copies_every_day_onto_each_slot():
     now = datetime(2026, 10, 21, 23, 0, tzinfo=ZoneInfo("UTC"))
     parsed = parse_multi_time_reminders(

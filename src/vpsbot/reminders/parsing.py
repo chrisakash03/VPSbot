@@ -111,6 +111,14 @@ WEEKDAY_MAP = {
     "saturday": 5,
     "sunday": 6,
 }
+# "this sat 10am" is a weekday plus a clock. search_dates reads the "10" as
+# October and returns midnight on a later year, and the clock-token path
+# otherwise assumes today whenever that clock is still ahead.
+_RELATIVE_WEEKDAY = re.compile(
+    r"\b(?:(?P<prep>on|by|this|next|coming)\s+)?"
+    r"(?P<day>monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -183,15 +191,22 @@ def _strip_reminder_prefix(text: str) -> str:
     ).strip()
 
 
-def _find_time_token(text: str) -> str | None:
-    best: str | None = None
+def _best_time_match(text: str) -> re.Match[str] | None:
+    best: re.Match[str] | None = None
     for match in _TIME_TOKEN.finditer(text):
         token = match.group("t")
         if not _normalize_time_token(token):
             continue
-        if best is None or len(token) > len(best):
-            best = token
+        if best is None or len(token) > len(best.group("t")):
+            best = match
     return best
+
+
+def _find_time_token(text: str) -> str | None:
+    match = _best_time_match(text)
+    if match is None:
+        return None
+    return match.group("t")
 
 
 def _normalize_time_token(token: str) -> str | None:
@@ -278,6 +293,23 @@ def _fragment_is_real_date(fragment: str) -> bool:
     return _DATE_WORD.search(fragment) is not None
 
 
+def _fragment_is_only_a_weekday(fragment: str) -> bool:
+    """True when the hit is a weekday phrase with no clock and no calendar date."""
+    words = [word.strip(".,:;").lower() for word in fragment.split() if word.strip(".,:;")]
+    if not words or _explicit_calendar_span(fragment):
+        return False
+    fillers = {"at", "on", "by", "the", "a", "an", "this", "next", "coming", "around"}
+    saw_day = False
+    for word in words:
+        if word in WEEKDAY_MAP:
+            saw_day = True
+            continue
+        if word in fillers:
+            continue
+        return False
+    return saw_day
+
+
 def _schedule_words_only(fragment: str) -> str | None:
     """Return text to keep when a date hit also swallowed task words.
 
@@ -349,7 +381,9 @@ def _should_use_calendar_match_over_token(
 ) -> bool:
     """Keep a full calendar date from search_dates instead of today+time from the token."""
     if len(matches) != 1:
-        return len(matches) > 1
+        # Several hits are a split calendar date ("27 sept" + "10am"). A weekday
+        # mentioned in the task ("the monday meeting at 10am") is not one.
+        return any(_explicit_calendar_span(fragment) for fragment, _ in matches)
     frag, match_dt = matches[0]
     token = _find_time_token(working)
     if not token:
@@ -393,6 +427,11 @@ def _parse_anchor_datetime(text: str, tz_name: str, now_utc: datetime | None = N
     calendar = _parse_explicit_calendar(working, tz_name, now_utc)
     if calendar is not None:
         return to_utc(calendar, tz_name)
+    # A named weekday owns the day. The clock token below would otherwise use
+    # today whenever that clock is still ahead ("this sat 10am" on Thursday).
+    named = _parse_named_weekday(working, tz_name, now_utc)
+    if named is not None:
+        return to_utc(named, tz_name)
     matches = _search_dates_filtered(working, settings)
     token = _find_time_token(working)
     if token and _normalize_time_token(token):
@@ -456,10 +495,15 @@ def _clean_message(
         working = _strip_phrase(working, interval[1])
     if recurrence_phrase:
         working = _strip_phrase(working, recurrence_phrase)
+    working = _strip_schedule_weekday(working)
     working = _CALENDAR_DATE_PHRASE.sub(" ", working)
     matches = _search_dates_filtered(working, settings)
     for fragment, _ in reversed(matches):
         if not _fragment_is_real_date(fragment):
+            continue
+        # "the monday meeting" names a topic. Leave that weekday in the message
+        # unless it is the day the reminder fires on.
+        if _fragment_is_only_a_weekday(fragment) and _schedule_weekday_match(working) is None:
             continue
         kept = _schedule_words_only(fragment)
         working = working.replace(fragment, f" {kept} " if kept else " ")
@@ -487,8 +531,19 @@ def parse_reminder_text(text: str, tz_name: str, now_utc: datetime | None = None
     now_utc = now_utc or datetime.now(ZoneInfo("UTC"))
     text = normalize_reminder_text(text)
     recurrence, phrase, remainder, interval_days = _detect_recurrence(text)
+    anchor_text = remainder if phrase else text
+    # "every saturday at 10am" strips the day before the clock is read, which
+    # would fire today. Put the weekday back so the first fire is that day.
+    if (
+        phrase
+        and _explicit_day_anchor(anchor_text) is None
+        and _explicit_calendar_span(anchor_text) is None
+    ):
+        named_weekday = _extract_weekday(phrase)
+        if named_weekday is not None and _schedule_weekday_match(anchor_text) is None:
+            anchor_text = f"{_weekday_name(named_weekday)} {anchor_text}"
     try:
-        fire_at = _parse_anchor_datetime(remainder if phrase else text, tz_name, now_utc)
+        fire_at = _parse_anchor_datetime(anchor_text, tz_name, now_utc)
     except ParseError:
         raise
     fire_at = fire_at.replace(second=0, microsecond=0)
@@ -570,6 +625,113 @@ def _explicit_day_phrase(text: str) -> str | None:
     return None
 
 
+def _weekday_name(index: int) -> str:
+    for name, idx in WEEKDAY_MAP.items():
+        if idx == index:
+            return name
+    raise ValueError(index)
+
+
+def _filler_gap(gap: str) -> bool:
+    cleaned = re.sub(r"[\s.,:;\-–—]+", " ", gap).strip()
+    if not cleaned:
+        return True
+    return all(word in {"at", "on", "by", "around", "the"} for word in cleaned.lower().split())
+
+
+def _spans_touch(text: str, left: re.Match[str], right: re.Match[str]) -> bool:
+    if left.end() <= right.start():
+        gap = text[left.end() : right.start()]
+    elif right.end() <= left.start():
+        gap = text[right.end() : left.start()]
+    else:
+        return True
+    return _filler_gap(gap)
+
+
+def _schedule_weekday_match(text: str) -> re.Match[str] | None:
+    """Weekday that names the fire day, not a weekday mentioned in the task."""
+    matches = list(_RELATIVE_WEEKDAY.finditer(text))
+    if not matches:
+        return None
+    time_match = _best_time_match(text)
+    explicit = [match for match in matches if match.group("prep")]
+    pool = explicit or matches
+    if not explicit:
+        if time_match is None:
+            return None
+        pool = [match for match in matches if _spans_touch(text, match, time_match)]
+        if not pool:
+            return None
+    if time_match is None or len(pool) == 1:
+        return pool[0]
+
+    def distance(match: re.Match[str]) -> int:
+        if match.end() <= time_match.start():
+            return time_match.start() - match.end()
+        if time_match.end() <= match.start():
+            return match.start() - time_match.end()
+        return 0
+
+    return min(pool, key=distance)
+
+
+def _clock_on_date(day: date, token: str, tz_name: str) -> datetime | None:
+    normalized = _normalize_time_token(token)
+    if not normalized:
+        return None
+    match = re.match(r"^(\d{1,2})(?::(\d{2}))?(am|pm)$", normalized)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2) or 0)
+    if hour < 1 or hour > 12 or minute > 59:
+        return None
+    ampm = match.group(3)
+    if ampm == "am":
+        hour = 0 if hour == 12 else hour
+    elif hour != 12:
+        hour += 12
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=ZoneInfo(tz_name))
+
+
+def _parse_named_weekday(
+    text: str,
+    tz_name: str,
+    now_utc: datetime | None = None,
+) -> datetime | None:
+    """Place a clock on this/next/bare weekday. None when the day is not the schedule."""
+    if _explicit_day_anchor(text) is not None:
+        return None
+    day_match = _schedule_weekday_match(text)
+    time_match = _best_time_match(text)
+    if day_match is None or time_match is None:
+        return None
+    weekday = WEEKDAY_MAP[day_match.group("day").lower()]
+    prep = (day_match.group("prep") or "").lower()
+    now = now_utc or datetime.now(ZoneInfo("UTC"))
+    today = now.astimezone(ZoneInfo(tz_name)).date()
+    if prep == "next":
+        day = _weekday_in_following_week(today, weekday)
+    else:
+        day = today + timedelta(days=(weekday - today.weekday()) % 7)
+    local = _clock_on_date(day, time_match.group("t"), tz_name)
+    if local is None:
+        return None
+    if prep != "next" and _utc_minute(local, tz_name) <= _utc_minute(now, "UTC"):
+        local = _clock_on_date(day + timedelta(days=7), time_match.group("t"), tz_name)
+    return local
+
+
+def _strip_schedule_weekday(text: str) -> str:
+    if _explicit_day_anchor(text) is not None or _best_time_match(text) is None:
+        return text
+    match = _schedule_weekday_match(text)
+    if match is None:
+        return text
+    return f"{text[: match.start()]} {text[match.end() :]}"
+
+
 def _weekday_in_following_week(today: date, weekday: int) -> date:
     """Weekday in the week after the one that contains ``today`` (Monday-start)."""
     days_until_next_monday = 7 - today.weekday()
@@ -605,6 +767,12 @@ def _message_fragment(slot: str, recurrence_phrase: str | None) -> str:
         working = _strip_phrase(working, recurrence_phrase)
     working = _FOR_TIMES.sub(" ", working)
     working = _NEXT_WEEKDAY.sub(" ", working)
+    working = re.sub(
+        r"\b(?:this|coming)\s+(?=(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)",
+        " ",
+        working,
+        flags=re.I,
+    )
     working = _CALENDAR_DATE_PHRASE.sub(" ", working)
     working = _TIME_TOKEN.sub(" ", working)
     working = re.sub(r"\b(?:today|tomorrow|tonight)\b", " ", working, flags=re.I)

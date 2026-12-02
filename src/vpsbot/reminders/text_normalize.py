@@ -27,6 +27,56 @@ _TOMORROW_SLANG = re.compile(
     r"\b(?:tmr+w?|tmw|2mor+ow?|tomarrow|tomorro|tom+or+ow+)\b",
     re.I,
 )
+# Longer abbrevs first so "thurs" is not read as "thu".
+_WEEKDAY_ABBREV = re.compile(
+    r"\b(thurs|thur|thu|tues|tue|mon|wed|fri|sat|sun)\b",
+    re.I,
+)
+_WEEKDAY_ABBREV_MAP = {
+    "mon": "monday",
+    "tue": "tuesday",
+    "tues": "tuesday",
+    "wed": "wednesday",
+    "thu": "thursday",
+    "thur": "thursday",
+    "thurs": "thursday",
+    "fri": "friday",
+    "sat": "saturday",
+    "sun": "sunday",
+}
+_ABBREV_PREP = re.compile(r"\b(?:this|next|coming|on|by|every)\s+$", re.I)
+_ABBREV_BEFORE_CLOCK = re.compile(
+    r"^\s*(?:at|on|by|around)?\s*(?:\d{1,2}(?::\d{2}|\.\d{2})?|\d{3,4})\s*(?:a\.?m\.?|p\.?m\.?)\b",
+    re.I,
+)
+_ABBREV_AFTER_CLOCK = re.compile(
+    r"(?:\d{1,2}(?::\d{2}|\.\d{2})?|\d{3,4})\s*(?:a\.?m\.?|p\.?m\.?)\s*(?:at|on|by|around)?\s*$",
+    re.I,
+)
+
+
+def _expand_weekday_abbreviations(text: str) -> str:
+    """Expand sat/fri/… when it is the schedule day, not an ordinary word.
+
+    "this sat 10am" is Saturday. "apply sun cream at 8am" is not Sunday.
+    """
+
+    def repl(match: re.Match[str]) -> str:
+        word = match.group(1)
+        if not _abbrev_is_schedule(text, match.start(), match.end()):
+            return word
+        return _WEEKDAY_ABBREV_MAP[word.lower()]
+
+    return _WEEKDAY_ABBREV.sub(repl, text)
+
+
+def _abbrev_is_schedule(text: str, start: int, end: int) -> bool:
+    before, after = text[:start], text[end:]
+    if _ABBREV_PREP.search(before):
+        return True
+    if _ABBREV_BEFORE_CLOCK.match(after):
+        return True
+    return _ABBREV_AFTER_CLOCK.search(before) is not None
 
 
 def normalize_reminder_text(text: str) -> str:
@@ -34,6 +84,7 @@ def normalize_reminder_text(text: str) -> str:
     text = re.sub(r"^(?:/r(?:@[\w]+)?\s+)+", "", text.strip(), flags=re.I)
     text = re.sub(r"\beveryday\b", "every day", text, flags=re.I)
     text = _TOMORROW_SLANG.sub("tomorrow", text)
+    text = _expand_weekday_abbreviations(text)
     # "11pm. today" breaks dateparser; the period splits time from "today".
     return _AMPM_TRAILING_PERIOD.sub(r"\1", text)
 
