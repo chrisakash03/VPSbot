@@ -35,6 +35,7 @@ async def create_reminder_from_spec(
         fire_at_utc=parsed.fire_at_utc,
         recurrence=parsed.recurrence,
         recurrence_rule=parsed.recurrence_rule,
+        timezone=spec.timezone,
     )
 
 
@@ -48,6 +49,7 @@ async def create_reminder(
     fire_at_utc: datetime,
     recurrence: RecurrenceKind,
     recurrence_rule: dict | None,
+    timezone: str | None = None,
 ) -> Reminder:
     now = datetime.now(ZoneInfo("UTC"))
     reminder = Reminder(
@@ -60,6 +62,7 @@ async def create_reminder(
         recurrence_rule=recurrence_rule_to_json(recurrence_rule),
         created_at=now,
         active=True,
+        timezone=timezone,
     )
     session.add(reminder)
     await session.commit()

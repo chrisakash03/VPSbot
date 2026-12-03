@@ -11,7 +11,7 @@ from aiogram.enums import ParseMode
 
 from vpsbot.app_state import AppState, set_state
 from vpsbot.bot.deps import BotContext
-from vpsbot.bot.handlers import digest, feeds, groups, reminders, start
+from vpsbot.bot.handlers import digest, feeds, groups, reminders, start, timezone
 from vpsbot.bot.telegram_text import get_bot_username
 from vpsbot.bot.middleware import ContextMiddleware
 from vpsbot.config import load_settings
@@ -66,6 +66,7 @@ async def main() -> None:
     dp.message.middleware(ContextMiddleware(ctx))
     dp.callback_query.middleware(ContextMiddleware(ctx))
     dp.include_router(start.router)
+    dp.include_router(timezone.router)
     dp.include_router(reminders.router)
     dp.include_router(feeds.router)
     dp.include_router(digest.router)

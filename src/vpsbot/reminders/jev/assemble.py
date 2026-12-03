@@ -326,6 +326,7 @@ def assemble_from_answers(
         review=review,
         review_reason=reason,
         confidence=overall,
+        timezone=tz_name,
     )
 
     if end.kind == EndKind.DURATION_DAYS and end.duration_days:

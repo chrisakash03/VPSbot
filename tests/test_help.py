@@ -13,6 +13,8 @@ def test_help_examples_are_single_line_copy_blocks():
         "/r every monday at 8pm",
         "/r every day at 9am for 3 times",
         "/r every 2 days at 8pm for 2 weeks",
+        "/r call home at 8pm /sgt",
+        "/timezone",
         "/list",
         "/cancel",
     ]

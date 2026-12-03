@@ -23,6 +23,13 @@ class RecurrenceKind(StrEnum):
     INTERVAL = "interval"
 
 
+class UserSettings(Base):
+    __tablename__ = "user_settings"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    timezone: Mapped[str] = mapped_column(String(64))
+
+
 class PendingReminder(Base):
     __tablename__ = "pending_reminders"
 
@@ -47,6 +54,7 @@ class Reminder(Base):
     recurrence_rule: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime())
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class Feed(Base):

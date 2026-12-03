@@ -27,7 +27,10 @@ def help_text() -> str:
         "`/r every monday at 8pm`\n"
         "`/r every day at 9am for 3 times`\n"
         "`/r every 2 days at 8pm for 2 weeks`\n\n"
+        "One reminder in another timezone:\n"
+        "`/r call home at 8pm /sgt`\n\n"
         "Other commands:\n"
+        "`/timezone`\n"
         "`/list`\n"
         "`/cancel`"
     )
@@ -39,6 +42,7 @@ async def cmd_start(message: Message) -> None:
         "Hi! I'm VPSbot.\n\n"
         "• /help — copy-paste reminder syntax\n"
         "• /r … — set a reminder (add /pm for a DM when it fires)\n"
+        "• /timezone — reminder clock (France, Europe, Singapore)\n"
         "• /list — your upcoming reminders\n"
         "• /cancel — remove a reminder\n\n"
         "In groups: @mention me with a reminder, or /r@BotName …\n"

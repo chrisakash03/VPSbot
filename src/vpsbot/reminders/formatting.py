@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from vpsbot.db.models import RecurrenceKind
 from vpsbot.reminders.schedule_spec import EndKind, ScheduleSpec
-from vpsbot.utils.timezone import format_local
+from vpsbot.utils.timezone import format_local_labeled
 
 
 def format_schedule_preview(spec: ScheduleSpec, tz_name: str) -> str:
-    when = format_local(spec.start_at_utc, tz_name)
+    when = format_local_labeled(spec.start_at_utc, tz_name)
     parts = [f"Reminder: '{spec.message}' — {when}"]
     if spec.recurrence != RecurrenceKind.NONE:
         recur = spec.recurrence.value
@@ -34,7 +34,7 @@ def format_multi_schedule_summary(
         opener = f"Got it — I'll DM you about '{message}' at:"
     else:
         opener = f"Got it — I'll remind this chat about '{message}' at:"
-    lines = [opener, *[format_local(spec.start_at_utc, tz_name) for spec in specs]]
+    lines = [opener, *[format_local_labeled(spec.start_at_utc, tz_name) for spec in specs]]
     spec = specs[0]
     if spec.recurrence != RecurrenceKind.NONE:
         recur = spec.recurrence.value
@@ -42,7 +42,7 @@ def format_multi_schedule_summary(
             recur = f"every {spec.interval_days} days"
         lines.append(f"Repeats: {recur}.")
         if spec.end.kind == EndKind.UNTIL_UTC and spec.end.until_utc:
-            lines.append(f"Until {format_local(spec.end.until_utc, tz_name)}.")
+            lines.append(f"Until {format_local_labeled(spec.end.until_utc, tz_name)}.")
         elif spec.end.kind == EndKind.MAX_OCCURRENCES and spec.end.remaining_occurrences:
             lines.append(f"For {spec.end.remaining_occurrences} times.")
         elif spec.end.kind == EndKind.DURATION_DAYS and spec.end.duration_days:
@@ -56,7 +56,7 @@ def format_schedule_summary(
     *,
     deliver_via_pm: bool = False,
 ) -> str:
-    when = format_local(spec.start_at_utc, tz_name)
+    when = format_local_labeled(spec.start_at_utc, tz_name)
     if deliver_via_pm:
         opener = f"Got it — I'll DM you about '{spec.message}' on {when}."
     else:
@@ -68,7 +68,7 @@ def format_schedule_summary(
             recur = f"every {spec.interval_days} days"
         lines.append(f"Repeats: {recur}.")
         if spec.end.kind == EndKind.UNTIL_UTC and spec.end.until_utc:
-            lines.append(f"Until {format_local(spec.end.until_utc, tz_name)}.")
+            lines.append(f"Until {format_local_labeled(spec.end.until_utc, tz_name)}.")
         elif spec.end.kind == EndKind.MAX_OCCURRENCES and spec.end.remaining_occurrences:
             lines.append(f"For {spec.end.remaining_occurrences} times.")
         elif spec.end.kind == EndKind.DURATION_DAYS and spec.end.duration_days:

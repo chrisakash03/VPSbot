@@ -556,19 +556,7 @@ def parse_reminder_text(text: str, tz_name: str, now_utc: datetime | None = None
         )
 
     message = _clean_message(text, tz_name, phrase, now_utc)
-    rule: dict[str, Any] | None = None
-    if recurrence != RecurrenceKind.NONE:
-        rule = {
-            "kind": recurrence.value,
-            "anchor_utc": fire_at.isoformat(),
-            "weekday": _extract_weekday(phrase or ""),
-            "month": fire_at.month,
-            "day": fire_at.day,
-            "hour": fire_at.hour,
-            "minute": fire_at.minute,
-        }
-        if interval_days is not None:
-            rule["interval_days"] = interval_days
+    rule = _rule_for_fire(fire_at, recurrence, phrase, interval_days, tz_name)
     return ParsedReminder(
         message=message,
         fire_at_utc=fire_at,
@@ -801,17 +789,20 @@ def _rule_for_fire(
     recurrence: RecurrenceKind,
     phrase: str | None,
     interval_days: int | None,
+    tz_name: str,
 ) -> dict[str, Any] | None:
     if recurrence == RecurrenceKind.NONE:
         return None
+    local = fire_at.astimezone(ZoneInfo(tz_name))
     rule: dict[str, Any] = {
         "kind": recurrence.value,
         "anchor_utc": fire_at.isoformat(),
         "weekday": _extract_weekday(phrase or ""),
-        "month": fire_at.month,
-        "day": fire_at.day,
-        "hour": fire_at.hour,
-        "minute": fire_at.minute,
+        "month": local.month,
+        "day": local.day,
+        "hour": local.hour,
+        "minute": local.minute,
+        "timezone": tz_name,
     }
     if interval_days is not None:
         rule["interval_days"] = interval_days
@@ -885,7 +876,9 @@ def parse_multi_time_reminders(
                 message=message,
                 fire_at_utc=fire_at,
                 recurrence=recurrence,
-                recurrence_rule=_rule_for_fire(fire_at, recurrence, phrase, interval_days),
+                recurrence_rule=_rule_for_fire(
+                    fire_at, recurrence, phrase, interval_days, tz_name
+                ),
             )
         )
     return parsed

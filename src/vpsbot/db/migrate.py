@@ -15,6 +15,8 @@ def run_sqlite_migrations(connection: Connection) -> None:
             connection.execute(
                 text("UPDATE reminders SET notify_chat_id = chat_id WHERE notify_chat_id IS NULL")
             )
+        if "timezone" not in cols:
+            connection.execute(text("ALTER TABLE reminders ADD COLUMN timezone VARCHAR(64)"))
 
     if inspector.has_table("pending_reminders"):
         cols = {c["name"] for c in inspector.get_columns("pending_reminders")}

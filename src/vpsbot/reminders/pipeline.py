@@ -52,7 +52,10 @@ def _prepare_spec(
     text: str,
     settings: Settings,
     now_utc: datetime,
+    tz_name: str,
 ) -> PipelineResult:
+    if spec.timezone is None:
+        spec.timezone = tz_name
     spec = apply_end_bound_from_text(text, spec)
     errors = validate_schedule_spec(spec, now_utc)
     if errors:
@@ -64,14 +67,16 @@ async def parse_reminder_pipeline(
     text: str,
     settings: Settings,
     now_utc: datetime | None = None,
+    tz_name: str | None = None,
 ) -> PipelineResult:
     now_utc = now_utc or datetime.now(ZoneInfo("UTC"))
+    zone = tz_name or settings.timezone
     text = normalize_reminder_text(text)
     fast_result = None
     fast_error: ParseError | None = None
 
     try:
-        fast_result = parse_reminder_text(text, settings.timezone, now_utc=now_utc)
+        fast_result = parse_reminder_text(text, zone, now_utc=now_utc)
     except ParseError as exc:
         fast_error = exc
 
@@ -79,17 +84,19 @@ async def parse_reminder_pipeline(
         if fast_result is None:
             return PipelineResult(error=str(fast_error) if fast_error else "Could not parse reminder.")
         spec = parsed_reminder_to_spec(fast_result, ParseSource.FAST)
-        return _prepare_spec(spec, text, settings, now_utc)
+        return _prepare_spec(spec, text, settings, now_utc, zone)
 
     if fast_result is not None:
         bounded = fast_bounded_spec_if_complete(text, fast_result, now_utc)
         if bounded is not None:
+            if bounded.timezone is None:
+                bounded.timezone = zone
             return PipelineResult(spec=_apply_confidence_gate(bounded, settings))
 
     if not settings.jev_enabled:
         if fast_result is not None:
             spec = parsed_reminder_to_spec(fast_result, ParseSource.FAST)
-            return _prepare_spec(spec, text, settings, now_utc)
+            return _prepare_spec(spec, text, settings, now_utc, zone)
         return PipelineResult(
             error=str(fast_error) if fast_error else "Could not parse. Enable Jev for complex schedules.",
         )
@@ -99,7 +106,7 @@ async def parse_reminder_pipeline(
         spec = await parse_with_jev(
             settings,
             text,
-            settings.timezone,
+            zone,
             now_utc,
             fallback_start_utc=fallback_start,
         )
@@ -107,11 +114,13 @@ async def parse_reminder_pipeline(
         logger.exception("Jev parse failed: %s", exc)
         if fast_result is not None:
             spec = parsed_reminder_to_spec(fast_result, ParseSource.FAST)
-            return _prepare_spec(spec, text, settings, now_utc)
+            return _prepare_spec(spec, text, settings, now_utc, zone)
         return PipelineResult(
             error="Couldn't interpret that schedule. Try simpler wording.",
         )
 
+    if spec.timezone is None:
+        spec.timezone = zone
     spec = apply_end_bound_from_text(text, spec)
     errors = validate_schedule_spec(spec, now_utc)
     if errors:

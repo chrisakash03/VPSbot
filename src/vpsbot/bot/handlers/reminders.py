@@ -19,6 +19,7 @@ from vpsbot.reminders.formatting import (
 from vpsbot.reminders.parsing import ParseError, parse_multi_time_reminders
 from vpsbot.reminders.pending import delete_pending, get_pending, save_pending
 from vpsbot.reminders.pipeline import parse_reminder_pipeline
+from vpsbot.reminders.prefs import get_user_timezone
 from vpsbot.reminders.schedule_spec import (
     ReviewAction,
     ScheduleEnd,
@@ -31,7 +32,8 @@ from vpsbot.reminders.service import (
     get_reminder,
     list_active_reminders,
 )
-from vpsbot.utils.timezone import format_local
+from vpsbot.utils.timezone import format_local_labeled
+from vpsbot.utils.zones import ZoneTokenError, extract_zone_modifier
 
 router = Router(name="reminders")
 
@@ -53,10 +55,16 @@ async def _persist_and_schedule(
             spec=spec,
         )
     await ctx.scheduler.schedule_reminder(reminder)
+    zone = spec.timezone
+    if not zone and message.from_user:
+        async with ctx.session_factory() as session:
+            zone = await get_user_timezone(
+                session, message.from_user.id, ctx.settings.timezone
+            )
     await message.answer(
         format_schedule_summary(
             spec,
-            ctx.settings.timezone,
+            zone or ctx.settings.timezone,
             deliver_via_pm=deliver_via_pm,
         )
     )
@@ -73,6 +81,11 @@ async def process_reminder_request(
         return
     text, pm_from_text = strip_pm_modifier(raw_text)
     deliver_via_pm = deliver_via_pm or pm_from_text
+    try:
+        text, zone_override = extract_zone_modifier(text)
+    except ZoneTokenError as exc:
+        await message.answer(str(exc))
+        return
     if not text:
         await message.answer(
             "Usage: /r remind me to … tomorrow at 5pm (add /pm to get a DM instead)"
@@ -80,9 +93,14 @@ async def process_reminder_request(
         return
 
     notify_chat_id = resolve_notify_chat_id(message, deliver_via_pm)
+    async with ctx.session_factory() as session:
+        default_tz = await get_user_timezone(
+            session, message.from_user.id, ctx.settings.timezone
+        )
+    tz_name = zone_override or default_tz
 
     try:
-        multi = parse_multi_time_reminders(text, ctx.settings.timezone)
+        multi = parse_multi_time_reminders(text, tz_name)
     except ParseError as exc:
         await message.answer(str(exc))
         return
@@ -91,6 +109,7 @@ async def process_reminder_request(
         specs = []
         for parsed in multi:
             spec = apply_end_bound_from_text(text, parsed_reminder_to_spec(parsed))
+            spec.timezone = tz_name
             errors = validate_schedule_spec(spec, now)
             if errors:
                 await message.answer("; ".join(errors))
@@ -112,13 +131,13 @@ async def process_reminder_request(
         await message.answer(
             format_multi_schedule_summary(
                 specs,
-                ctx.settings.timezone,
+                tz_name,
                 deliver_via_pm=deliver_via_pm,
             )
         )
         return
 
-    result = await parse_reminder_pipeline(text, ctx.settings)
+    result = await parse_reminder_pipeline(text, ctx.settings, tz_name=tz_name)
     if result.error:
         await message.answer(result.error)
         return
@@ -148,7 +167,7 @@ async def process_reminder_request(
 
     summary = format_schedule_summary(
         spec,
-        ctx.settings.timezone,
+        spec.timezone or tz_name,
         deliver_via_pm=deliver_via_pm,
     )
     reason = spec.review_reason or "Please confirm."
@@ -193,7 +212,9 @@ async def process_reminder_request(
     )
     clarify_body = f"I wasn't sure how to read that.\n{reason}"
     if spec.review_reason and "past" not in (spec.review_reason or "").lower():
-        clarify_body += f"\n\nBest guess: {format_schedule_preview(spec, ctx.settings.timezone)}"
+        clarify_body += (
+            f"\n\nBest guess: {format_schedule_preview(spec, spec.timezone or tz_name)}"
+        )
     await message.answer(
         clarify_body,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
@@ -228,12 +249,15 @@ async def on_reminder_confirm(query: CallbackQuery, ctx: BotContext) -> None:
             spec=spec,
         )
         await delete_pending(session, pending_id, query.from_user.id)
+        zone = spec.timezone or await get_user_timezone(
+            session, query.from_user.id, ctx.settings.timezone
+        )
     await ctx.scheduler.schedule_reminder(reminder)
     await query.answer("Scheduled.")
     await query.message.edit_text(
         format_schedule_summary(
             spec,
-            ctx.settings.timezone,
+            zone,
             deliver_via_pm=deliver_via_pm,
         )
     )
@@ -307,12 +331,15 @@ async def on_reminder_clarify(query: CallbackQuery, ctx: BotContext) -> None:
             spec=spec,
         )
         await delete_pending(session, pending_id, query.from_user.id)
+        zone = spec.timezone or await get_user_timezone(
+            session, query.from_user.id, ctx.settings.timezone
+        )
     await ctx.scheduler.schedule_reminder(reminder)
     await query.answer("Scheduled.")
     await query.message.edit_text(
         format_schedule_summary(
             spec,
-            ctx.settings.timezone,
+            zone,
             deliver_via_pm=deliver_via_pm,
         )
     )
@@ -322,12 +349,16 @@ async def on_reminder_clarify(query: CallbackQuery, ctx: BotContext) -> None:
 async def cmd_list(message: Message, ctx: BotContext) -> None:
     async with ctx.session_factory() as session:
         reminders = await list_active_reminders(session, message.from_user.id)
+        default_tz = await get_user_timezone(
+            session, message.from_user.id, ctx.settings.timezone
+        )
     if not reminders:
         await message.answer("You have no upcoming reminders.")
         return
     lines = []
     for rem in reminders:
-        when = format_local(rem.next_fire_at, ctx.settings.timezone)
+        zone = rem.timezone or default_tz
+        when = format_local_labeled(rem.next_fire_at, zone)
         recur = f" ({rem.recurrence})" if rem.recurrence != "none" else ""
         extra = ""
         if rem.recurrence_rule and rem.recurrence != RecurrenceKind.NONE.value:
@@ -335,10 +366,13 @@ async def cmd_list(message: Message, ctx: BotContext) -> None:
             from datetime import datetime
 
             rule = json.loads(rem.recurrence_rule)
+            if not rem.timezone and rule.get("timezone"):
+                zone = rule["timezone"]
+                when = format_local_labeled(rem.next_fire_at, zone)
             if rule.get("remaining_occurrences") is not None:
                 extra = f" [{rule['remaining_occurrences']} left]"
             elif rule.get("ends_at"):
-                extra = f" [until {format_local(datetime.fromisoformat(rule['ends_at']), ctx.settings.timezone)}]"
+                extra = f" [until {format_local_labeled(datetime.fromisoformat(rule['ends_at']), zone)}]"
         dm = ""
         if (
             rem.notify_chat_id == message.from_user.id

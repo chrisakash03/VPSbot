@@ -30,7 +30,8 @@ Telegram bot for natural-language reminders, recurring schedules, RSS monitoring
 
    | Command | Description |
    |---------|-------------|
-   | `/r <text>` | Create a reminder (natural language date/time) |
+   | `/r <text>` | Create a reminder (natural language date/time). Add `/sgt` or `/paris` to use that clock for one reminder |
+   | `/timezone` | Show or set your reminder timezone (France and other European zones, plus Singapore) |
    | `/list` | List your upcoming reminders |
    | `/cancel` | Pick a reminder to delete (inline buttons) |
    | `/addfeed <url>` | Add RSS feed (admin only) |
@@ -58,14 +59,14 @@ See `.env.example` for all variables:
 
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ADMIN_USER_ID`
 - `OPENAI_API_KEY`
-- `TIMEZONE` (IANA, e.g. `Asia/Singapore`) — parsing and display
+- `TIMEZONE` (IANA, e.g. `Asia/Singapore`) — default reminder clock and the daily digest clock. `/timezone` overrides reminders for your user; the digest stays on this value
 - `DIGEST_TIME` (`HH:MM` local)
 - `DIGEST_SEND_EMPTY` — if `true`, send a short message when no RSS items queued
 - `RSS_POLL_INTERVAL_MINUTES`
 - `DATABASE_PATH` — use `/data/bot.db` in Docker (named volume `bot_data`)
 - `DIGEST_GROUP_CHAT_ID` — supergroup id for the single daily digest channel
 
-Times are stored in **UTC** internally and shown in your configured timezone.
+Times are stored in **UTC** internally and shown in the timezone used for that reminder. `/timezone paris` switches the default to `Europe/Paris`. `/r call home at 8pm /sgt` schedules that one reminder in Singapore time.
 
 ### Complex reminders (Jev)
 

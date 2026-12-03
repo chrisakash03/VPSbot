@@ -50,18 +50,26 @@ class ScheduleSpec:
     review: ReviewAction = ReviewAction.AUTO
     review_reason: str | None = None
     confidence: float | None = None
+    timezone: str | None = None
 
     def to_parsed_reminder(self) -> ParsedReminder:
         rule: dict[str, Any] | None = None
         if self.recurrence != RecurrenceKind.NONE:
+            local = self.start_at_utc
+            if self.timezone:
+                if local.tzinfo is None:
+                    local = local.replace(tzinfo=ZoneInfo("UTC"))
+                local = local.astimezone(ZoneInfo(self.timezone))
             rule = {
                 "kind": self.recurrence.value,
                 "anchor_utc": self.start_at_utc.isoformat(),
-                "hour": self.start_at_utc.hour,
-                "minute": self.start_at_utc.minute,
-                "day": self.start_at_utc.day,
-                "month": self.start_at_utc.month,
+                "hour": local.hour,
+                "minute": local.minute,
+                "day": local.day,
+                "month": local.month,
             }
+            if self.timezone:
+                rule["timezone"] = self.timezone
             if self.weekday is not None:
                 rule["weekday"] = self.weekday
             if self.interval_days is not None:
@@ -101,6 +109,7 @@ class ScheduleSpec:
             "review": self.review.value,
             "review_reason": self.review_reason,
             "confidence": self.confidence,
+            "timezone": self.timezone,
         }
         return json.dumps(payload)
 
@@ -126,6 +135,7 @@ class ScheduleSpec:
             review=ReviewAction(data.get("review", "auto")),
             review_reason=data.get("review_reason"),
             confidence=data.get("confidence"),
+            timezone=data.get("timezone"),
         )
 
 
@@ -159,6 +169,7 @@ def parsed_reminder_to_spec(parsed: ParsedReminder, source: ParseSource = ParseS
         source=source,
         review=ReviewAction.AUTO,
         confidence=1.0,
+        timezone=rule.get("timezone"),
     )
 
 
