@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass
+
+from aiohttp import web
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from vpsbot.api.auth import extract_bearer_token, keys_match, query_contains_secret
+from vpsbot.api.idempotency import (
+    IdempotencyError,
+    abort_idempotent_request,
+    begin_idempotent_request,
+    finish_idempotent_request,
+    normalize_idempotency_key,
+    request_hash,
+)
+from vpsbot.api.rate_limit import RateLimiter
+from vpsbot.config import Settings
+from vpsbot.reminders.intake import (
+    create_owner_reminders_from_text,
+    owner_timezone,
+    reminder_payload,
+)
+from vpsbot.reminders.service import cancel_reminder, get_reminder, list_active_reminders
+from vpsbot.scheduler.service import BotScheduler
+
+logger = logging.getLogger(__name__)
+
+_FORBIDDEN_BODY_FIELDS = {
+    "user_id",
+    "chat_id",
+    "notify_chat_id",
+    "telegram_user_id",
+    "owner_id",
+}
+
+
+@dataclass
+class ReminderApiHandle:
+    runner: web.AppRunner
+    host: str
+    port: int
+
+    async def cleanup(self) -> None:
+        await self.runner.cleanup()
+
+
+def _json_error(status: str, http_status: int, error: str) -> web.Response:
+    return web.json_response({"status": status, "error": error}, status=http_status)
+
+
+def create_reminder_api_app(
+    *,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    scheduler: BotScheduler,
+) -> web.Application:
+    if not settings.reminder_api_key:
+        raise RuntimeError("Reminder API cannot start without REMINDER_API_KEY.")
+
+    limiter = RateLimiter(settings.reminder_api_rate_limit_per_minute)
+    create_lock = asyncio.Lock()
+    expected_key = settings.reminder_api_key
+
+    @web.middleware
+    async def security_middleware(request: web.Request, handler):
+        if not limiter.allow():
+            return _json_error("error", 429, "Too many requests")
+        if query_contains_secret(request.query, expected_key):
+            return _json_error("invalid", 400, "API key must be sent in a header.")
+        if request.path != "/health":
+            provided = extract_bearer_token(request.headers)
+            if provided is None or not keys_match(provided, expected_key):
+                return _json_error("unauthorized", 401, "Unauthorized")
+        try:
+            return await handler(request)
+        except web.HTTPRequestEntityTooLarge:
+            return _json_error("invalid", 413, "Request body is too large.")
+        except web.HTTPException:
+            raise
+        except Exception:
+            logger.exception("Reminder API request failed")
+            return _json_error("error", 500, "Internal error")
+
+    app = web.Application(
+        middlewares=[security_middleware],
+        client_max_size=settings.reminder_api_max_body_bytes,
+    )
+
+    async def health(_request: web.Request) -> web.Response:
+        return web.json_response({"status": "ok"})
+
+    async def list_reminders(_request: web.Request) -> web.Response:
+        default_tz = await owner_timezone(session_factory, settings)
+        async with session_factory() as session:
+            reminders = await list_active_reminders(
+                session, settings.telegram_admin_user_id
+            )
+        return web.json_response(
+            {
+                "status": "ok",
+                "reminders": [
+                    reminder_payload(reminder, default_tz) for reminder in reminders
+                ],
+            }
+        )
+
+    async def create_reminder(request: web.Request) -> web.Response:
+        try:
+            key = normalize_idempotency_key(request.headers.get("Idempotency-Key"))
+        except IdempotencyError as exc:
+            return _json_error(exc.status, exc.http_status, exc.error)
+
+        if request.content_length is not None and (
+            request.content_length > settings.reminder_api_max_body_bytes
+        ):
+            return _json_error("invalid", 413, "Request body is too large.")
+
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return _json_error("invalid", 400, "Request body must be JSON.")
+        except Exception:
+            return _json_error("invalid", 400, "Request body must be JSON.")
+
+        if not isinstance(payload, dict):
+            return _json_error("invalid", 400, "Request body must be a JSON object.")
+        extra = sorted(field for field in payload if field in _FORBIDDEN_BODY_FIELDS)
+        if extra:
+            return _json_error(
+                "invalid",
+                400,
+                "The API always uses the configured owner. Do not send a user or chat id.",
+            )
+        text = payload.get("text")
+        if not isinstance(text, str):
+            return _json_error("invalid", 400, "Field 'text' is required.")
+        text = text.strip()
+        if not text:
+            return _json_error("invalid", 400, "Reminder text is empty.")
+
+        payload_hash = request_hash({"text": text})
+        async with create_lock:
+            try:
+                replay = await begin_idempotent_request(
+                    session_factory, key=key, payload_hash=payload_hash
+                )
+            except IdempotencyError as exc:
+                return _json_error(exc.status, exc.http_status, exc.error)
+            if replay is not None:
+                status_code, body = replay
+                return web.json_response(body, status=status_code)
+
+            try:
+                outcome = await create_owner_reminders_from_text(
+                    text=text,
+                    settings=settings,
+                    session_factory=session_factory,
+                    scheduler=scheduler,
+                )
+                body: dict = {"status": outcome.status}
+                if outcome.error:
+                    body["error"] = outcome.error
+                if outcome.timezone:
+                    body["timezone"] = outcome.timezone
+                if outcome.preview:
+                    body["preview"] = outcome.preview
+                if outcome.reminders:
+                    default_tz = outcome.timezone or settings.timezone
+                    body["reminders"] = [
+                        reminder_payload(reminder, default_tz)
+                        for reminder in outcome.reminders
+                    ]
+                await finish_idempotent_request(
+                    session_factory,
+                    key=key,
+                    status_code=outcome.http_status,
+                    body=body,
+                )
+                return web.json_response(body, status=outcome.http_status)
+            except Exception:
+                await abort_idempotent_request(session_factory, key=key)
+                raise
+
+    async def cancel_one(request: web.Request) -> web.Response:
+        raw_id = request.match_info.get("reminder_id", "")
+        if not raw_id.isdigit():
+            return _json_error("invalid", 400, "Reminder id must be a number.")
+        reminder_id = int(raw_id)
+        async with session_factory() as session:
+            reminder = await get_reminder(
+                session, reminder_id, settings.telegram_admin_user_id
+            )
+            if reminder is None:
+                return _json_error("not_found", 404, "Reminder not found.")
+            await cancel_reminder(session, reminder)
+        await scheduler.unschedule_reminder(reminder_id)
+        return web.json_response({"status": "cancelled", "id": reminder_id})
+
+    app.router.add_get("/health", health)
+    app.router.add_get("/v1/reminders", list_reminders)
+    app.router.add_post("/v1/reminders", create_reminder)
+    app.router.add_delete("/v1/reminders/{reminder_id}", cancel_one)
+    return app
+
+
+async def start_reminder_api(
+    *,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    scheduler: BotScheduler,
+) -> ReminderApiHandle | None:
+    """Start the private API when a key is configured. Otherwise leave it off."""
+    if not settings.reminder_api_enabled:
+        logger.info("Reminder API is disabled")
+        return None
+
+    app = create_reminder_api_app(
+        settings=settings,
+        session_factory=session_factory,
+        scheduler=scheduler,
+    )
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, settings.reminder_api_bind, settings.reminder_api_port)
+    await site.start()
+    sockets = site._server.sockets if site._server is not None else None
+    bound_port = settings.reminder_api_port
+    if sockets:
+        bound_port = sockets[0].getsockname()[1]
+    logger.info(
+        "Reminder API listening on %s:%s",
+        settings.reminder_api_bind,
+        bound_port,
+    )
+    return ReminderApiHandle(
+        runner=runner,
+        host=settings.reminder_api_bind,
+        port=bound_port,
+    )

@@ -109,6 +109,18 @@ class DigestGroupState(Base):
     updated_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
+class ApiIdempotencyRecord(Base):
+    """Stores the first result of a reminder-API create so retries stay safe."""
+
+    __tablename__ = "api_idempotency"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
+
+
 class SchedulerAuditLog(Base):
     __tablename__ = "scheduler_audit"
 

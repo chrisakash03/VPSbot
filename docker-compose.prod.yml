@@ -5,6 +5,11 @@ services:
     environment:
       DATABASE_PATH: /data/bot.db
       FEEDS_YAML_PATH: /app/feeds.yaml
+      REMINDER_API_BIND: 0.0.0.0
+      REMINDER_API_ALLOW_NONLOCAL_BIND: "true"
+      REMINDER_API_PORT: "8787"
+    ports:
+      - "127.0.0.1:8787:8787"
     volumes:
       - bot_data:/data
     restart: unless-stopped

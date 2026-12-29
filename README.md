@@ -65,8 +65,62 @@ See `.env.example` for all variables:
 - `RSS_POLL_INTERVAL_MINUTES`
 - `DATABASE_PATH` — use `/data/bot.db` in Docker (named volume `bot_data`)
 - `DIGEST_GROUP_CHAT_ID` — supergroup id for the single daily digest channel
+- `REMINDER_API_KEY` — leave empty to keep the private reminder HTTP API off
 
 Times are stored in **UTC** internally and shown in the timezone used for that reminder. `/timezone paris` switches the default to `Europe/Paris`. `/r call home at 8pm /sgt` schedules that one reminder in Singapore time.
+
+### Private reminder API
+
+The bot can expose a small HTTP API so a trusted assistant can add, list, and cancel **your** reminders without pasting `/r` in Telegram. It is **off** until `REMINDER_API_KEY` is set. With no key, the process does not open a port and Telegram behaviour is unchanged.
+
+Reminders created this way are normal owner reminders: they fire in your private chat with the bot, show up in `/list`, can be removed with `/cancel`, and survive restarts. The API always uses `TELEGRAM_ADMIN_USER_ID`. It cannot pick another user or chat, and it cannot touch feeds, digests, or settings.
+
+Generate a key and put it only in `.env` on the VPS:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Every reminder request needs:
+
+```http
+Authorization: Bearer <REMINDER_API_KEY>
+```
+
+Create requests also need a unique `Idempotency-Key`. Retrying the same key with the same text returns the original result and does not create duplicates.
+
+```bash
+# Create (same text /r accepts, including comma-separated times and /sgt or /paris)
+curl -sS http://127.0.0.1:8787/v1/reminders \
+  -H "Authorization: Bearer $REMINDER_API_KEY" \
+  -H "Idempotency-Key: $(python -c 'import uuid; print(uuid.uuid4())')" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"30 Dec email send out 9am, 10am, 11am, 11:30am, 11:45am, 11:55am"}'
+
+# List
+curl -sS http://127.0.0.1:8787/v1/reminders \
+  -H "Authorization: Bearer $REMINDER_API_KEY"
+
+# Cancel
+curl -sS -X DELETE http://127.0.0.1:8787/v1/reminders/12 \
+  -H "Authorization: Bearer $REMINDER_API_KEY"
+```
+
+If `/r` would ask you to confirm or rephrase, the API returns `needs_confirmation` or `needs_rephrase` and schedules nothing. Invalid text returns `invalid`.
+
+Docker Compose publishes the API on **host localhost only** (`127.0.0.1:8787`). Do not publish plain HTTP on a public interface.
+
+**HTTPS from another machine:** keep the bot on localhost and put TLS in front of it, for example with Caddy:
+
+```caddyfile
+reminders.example.com {
+  reverse_proxy 127.0.0.1:8787
+}
+```
+
+Then call `https://reminders.example.com/v1/reminders` with the same headers. An SSH tunnel is another option: `ssh -L 8787:127.0.0.1:8787 you@your-vps`.
+
+**Turn it off:** clear `REMINDER_API_KEY` in `.env` and recreate the container. **Rotate the key:** put a new value in `.env` and recreate the container. The old key stops working immediately.
 
 ### Complex reminders (Jev)
 
@@ -104,6 +158,7 @@ src/vpsbot/
   scheduler/        # APScheduler + reload on startup
   rss/              # Feed poll, diff, queue, digest runner
   llm/              # OpenAI digest summarization (swappable)
+  api/              # Optional private reminder HTTP API
   config.py         # dotenv settings
   main.py           # entrypoint (long polling)
 ```
@@ -120,6 +175,8 @@ src/vpsbot/
 3. Updates: `git pull` then re-run the same compose command.
 
 The SQLite database persists in the `bot_data` Docker volume across restarts and image rebuilds.
+
+To enable the reminder API on the VPS, set `REMINDER_API_KEY` in `.env` to a long random value, then recreate the container with the same compose command. The API is reachable at `http://127.0.0.1:8787` on the server.
 
 ## Scheduling notes
 
