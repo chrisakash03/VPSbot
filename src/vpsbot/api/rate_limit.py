@@ -1,23 +1,24 @@
 from __future__ import annotations
 
 import time
-from collections import deque
+from collections import defaultdict, deque
 
 
 class RateLimiter:
-    """Fixed-window request cap for the private reminder API."""
+    """Per-address request cap for the private reminder API."""
 
     def __init__(self, limit_per_minute: int) -> None:
         self.limit = max(1, limit_per_minute)
         self.window_seconds = 60.0
-        self._hits: deque[float] = deque()
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
 
-    def allow(self) -> bool:
+    def allow(self, source: str) -> bool:
         now = time.monotonic()
         cutoff = now - self.window_seconds
-        while self._hits and self._hits[0] <= cutoff:
-            self._hits.popleft()
-        if len(self._hits) >= self.limit:
+        hits = self._hits[source]
+        while hits and hits[0] <= cutoff:
+            hits.popleft()
+        if len(hits) >= self.limit:
             return False
-        self._hits.append(now)
+        hits.append(now)
         return True

@@ -74,6 +74,7 @@ class Settings:
     reminder_api_auth_fail_limit: int = 5
     reminder_api_auth_lockout_seconds: int = 60
     reminder_api_idempotency_in_progress_seconds: int = 300
+    reminder_api_trusted_proxies: str = "127.0.0.0/8,::1/128,172.16.0.0/12"
 
     @property
     def database_url_async(self) -> str:
@@ -143,6 +144,7 @@ def load_settings() -> Settings:
         reminder_api_idempotency_in_progress_seconds=_positive_int(
             "REMINDER_API_IDEMPOTENCY_IN_PROGRESS_SECONDS", 300
         ),
+        reminder_api_trusted_proxies=_load_reminder_api_trusted_proxies(),
     )
 
 
@@ -253,6 +255,15 @@ def assert_reminder_api_bind_allowed(bind: str, allow_nonlocal: bool) -> None:
             "REMINDER_API_BIND must be localhost unless "
             "REMINDER_API_ALLOW_NONLOCAL_BIND=true (Docker container bind only)."
         )
+
+
+def _load_reminder_api_trusted_proxies() -> str:
+    from vpsbot.api.client_ip import DEFAULT_TRUSTED_PROXIES, parse_trusted_proxies
+
+    raw = os.getenv("REMINDER_API_TRUSTED_PROXIES")
+    value = (raw or "").strip() or DEFAULT_TRUSTED_PROXIES
+    parse_trusted_proxies(value)
+    return value
 
 
 def _load_reminder_api_port() -> int:

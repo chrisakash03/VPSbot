@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vpsbot.api.access_log import RedactingAccessLogger
 from vpsbot.api.auth import extract_bearer_token, match_named_key, query_contains_secret
+from vpsbot.api.client_ip import parse_trusted_proxies, resolve_client_ip
 from vpsbot.api.idempotency import (
     IdempotencyError,
     abort_idempotent_request,
@@ -59,8 +60,8 @@ def _json_error(status: str, http_status: int, error: str) -> web.Response:
     return web.json_response({"status": status, "error": error}, status=http_status)
 
 
-def _client_source(request: web.Request) -> str:
-    return request.remote or "unknown"
+def _client_source(request: web.Request, trusted_proxies) -> str:
+    return resolve_client_ip(request.remote, request.headers, trusted_proxies)
 
 
 def _require_api_keys(settings: Settings) -> tuple[tuple[str, str], ...]:
@@ -87,12 +88,13 @@ def create_reminder_api_app(
         settings.reminder_api_auth_fail_limit,
         settings.reminder_api_auth_lockout_seconds,
     )
+    trusted_proxies = parse_trusted_proxies(settings.reminder_api_trusted_proxies)
     create_lock = asyncio.Lock()
 
     @web.middleware
     async def security_middleware(request: web.Request, handler):
-        source = _client_source(request)
-        if not limiter.allow():
+        source = _client_source(request, trusted_proxies)
+        if not limiter.allow(source):
             return _json_error("error", 429, "Too many requests")
         if query_contains_secret(request.query, named_keys):
             return _json_error("invalid", 400, "API key must be sent in a header.")

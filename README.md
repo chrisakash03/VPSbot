@@ -92,7 +92,9 @@ You can keep that single key, or add named keys with `REMINDER_API_KEYS=phone:<k
 
 Create requests also need a unique `Idempotency-Key`. Retrying the same key with the same text returns the original result and does not create duplicates. If a create is left in progress by a crash, a retry after `REMINDER_API_IDEMPOTENCY_IN_PROGRESS_SECONDS` (default 300) can proceed instead of staying stuck on 409.
 
-Failed authentication attempts count against the 30/minute rate limit. After `REMINDER_API_AUTH_FAIL_LIMIT` failures from the same address (default 5), that address is locked out for `REMINDER_API_AUTH_LOCKOUT_SECONDS` (default 60).
+Failed authentication attempts count against the 30/minute rate limit. A missing `Authorization` header counts as a failed attempt, because it is still an unauthenticated call to a protected route. After `REMINDER_API_AUTH_FAIL_LIMIT` failures from the same client address (default 5), that address is locked out for `REMINDER_API_AUTH_LOCKOUT_SECONDS` (default 60). The rate limit and lockout are per client address, so one caller cannot lock out another.
+
+When the direct peer is a trusted proxy, the client address comes from `X-Forwarded-For`: the rightmost hop that is not itself a trusted proxy. `REMINDER_API_TRUSTED_PROXIES` defaults to loopback plus Docker bridge ranges (`127.0.0.0/8,::1/128,172.16.0.0/12`). A spoofed `X-Forwarded-For` from an untrusted peer is ignored.
 
 The API will not keep more than `REMINDER_API_MAX_PENDING` active API-created reminders (default 200), and one request cannot schedule more than `REMINDER_API_MAX_SCHEDULES_PER_REQUEST` reminders (default 8). Hitting either cap returns a clear error and schedules nothing. Reminders created with `/r` do not count toward the API pending cap.
 
@@ -129,7 +131,7 @@ reminders.example.com {
 }
 ```
 
-Then call `https://reminders.example.com/v1/reminders` with the same headers. An SSH tunnel is another option: `ssh -L 8787:127.0.0.1:8787 you@your-vps`.
+Caddy's default `reverse_proxy` already sends `X-Forwarded-For`. No extra Caddy config is required. Inside Docker the API sees the proxy or Docker gateway as the peer, trusts that hop, and uses the forwarded client address for lockout and rate limits. Then call `https://reminders.example.com/v1/reminders` with the same headers. An SSH tunnel is another option: `ssh -L 8787:127.0.0.1:8787 you@your-vps`.
 
 **Turn it off:** clear `REMINDER_API_KEY` and `REMINDER_API_KEYS` in `.env` and recreate the container. **Rotate a key:** put a new value in `.env` and recreate the container. The old key stops working immediately. **Revoke one named key:** delete that `name:key` entry from `REMINDER_API_KEYS` and recreate the container. The other keys keep working.
 

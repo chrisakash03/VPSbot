@@ -628,3 +628,114 @@ async def test_other_owner_ids_stay_unreachable(tmp_path):
         await client.close()
         scheduler.shutdown()
         await engine.dispose()
+
+
+def test_client_ip_uses_forwarded_for_only_behind_trusted_proxy():
+    from vpsbot.api.client_ip import parse_trusted_proxies, resolve_client_ip
+
+    trusted = parse_trusted_proxies(None)
+    assert (
+        resolve_client_ip("172.18.0.1", {"X-Forwarded-For": "203.0.113.10"}, trusted)
+        == "203.0.113.10"
+    )
+    assert (
+        resolve_client_ip(
+            "127.0.0.1",
+            {"X-Forwarded-For": "198.51.100.9, 203.0.113.10"},
+            trusted,
+        )
+        == "203.0.113.10"
+    )
+    assert (
+        resolve_client_ip("198.51.100.20", {"X-Forwarded-For": "203.0.113.10"}, trusted)
+        == "198.51.100.20"
+    )
+    assert resolve_client_ip("127.0.0.1", {}, trusted) == "127.0.0.1"
+
+
+@pytest.mark.asyncio
+async def test_proxy_lockout_on_one_client_does_not_block_another(tmp_path):
+    settings = _settings(
+        tmp_path / "bot.db",
+        reminder_api_auth_fail_limit=5,
+        reminder_api_rate_limit_per_minute=60,
+    )
+    client, scheduler, engine, _session = await _start_client(settings)
+    client_a = {"X-Forwarded-For": "203.0.113.10"}
+    client_b = {"X-Forwarded-For": "203.0.113.20"}
+    try:
+        for _ in range(5):
+            failed = await client.get("/v1/reminders", headers=client_a)
+            assert failed.status == 401
+        locked_a = await client.get("/v1/reminders", headers={**AUTH, **client_a})
+        assert locked_a.status == 429
+        assert "authentication" in (await locked_a.json())["error"].lower()
+
+        ok_b = await client.get("/v1/reminders", headers={**AUTH, **client_b})
+        assert ok_b.status == 200
+        created_b = await client.post(
+            "/v1/reminders",
+            json={"text": _future_text("from client b")},
+            headers={**AUTH, **client_b, "Idempotency-Key": "proxy-b-1"},
+        )
+        assert created_b.status == 201
+    finally:
+        await client.close()
+        scheduler.shutdown()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_spoofed_forwarded_for_from_untrusted_peer_is_ignored(tmp_path):
+    settings = _settings(
+        tmp_path / "bot.db",
+        reminder_api_trusted_proxies="10.0.0.0/8",
+        reminder_api_auth_fail_limit=5,
+        reminder_api_rate_limit_per_minute=60,
+    )
+    client, scheduler, engine, _session = await _start_client(settings)
+    try:
+        for i in range(5):
+            failed = await client.get(
+                "/v1/reminders",
+                headers={"X-Forwarded-For": f"198.51.100.{i+1}"},
+            )
+            assert failed.status == 401
+        bypass = await client.get(
+            "/v1/reminders",
+            headers={**AUTH, "X-Forwarded-For": "203.0.113.99"},
+        )
+        assert bypass.status == 429
+        assert "authentication" in (await bypass.json())["error"].lower()
+    finally:
+        await client.close()
+        scheduler.shutdown()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_is_per_forwarded_client(tmp_path):
+    settings = _settings(tmp_path / "bot.db", reminder_api_rate_limit_per_minute=2)
+    client, scheduler, engine, _session = await _start_client(settings)
+    try:
+        headers_a = {**AUTH, "X-Forwarded-For": "203.0.113.10"}
+        headers_b = {**AUTH, "X-Forwarded-For": "203.0.113.20"}
+        assert (await client.get("/v1/reminders", headers=headers_a)).status == 200
+        assert (await client.get("/v1/reminders", headers=headers_a)).status == 200
+        limited_a = await client.get("/v1/reminders", headers=headers_a)
+        assert limited_a.status == 429
+        assert (await limited_a.json())["error"] == "Too many requests"
+        assert (await client.get("/v1/reminders", headers=headers_b)).status == 200
+    finally:
+        await client.close()
+        scheduler.shutdown()
+        await engine.dispose()
+
+
+def test_load_settings_default_trusted_proxies(monkeypatch, tmp_path):
+    _base_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("REMINDER_API_KEY", API_KEY)
+    monkeypatch.delenv("REMINDER_API_TRUSTED_PROXIES", raising=False)
+    settings = load_settings()
+    assert "127.0.0.0/8" in settings.reminder_api_trusted_proxies
+    assert "172.16.0.0/12" in settings.reminder_api_trusted_proxies
