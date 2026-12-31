@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import IntegrityError
@@ -50,13 +50,18 @@ async def begin_idempotent_request(
     *,
     key: str,
     payload_hash: str,
+    in_progress_ttl_seconds: int = 300,
 ) -> tuple[int, dict] | None:
     """Reserve a key. Return a stored response when this is a retry."""
     now = datetime.now(ZoneInfo("UTC"))
     async with session_factory() as session:
         existing = await session.get(ApiIdempotencyRecord, key)
         if existing is not None:
-            return _replay_or_conflict(existing, payload_hash)
+            if _in_progress_expired(existing, now, in_progress_ttl_seconds):
+                await session.delete(existing)
+                await session.commit()
+            else:
+                return _replay_or_conflict(existing, payload_hash)
         session.add(
             ApiIdempotencyRecord(
                 key=key,
@@ -73,6 +78,20 @@ async def begin_idempotent_request(
             existing = await session.get(ApiIdempotencyRecord, key)
             if existing is None:
                 raise IdempotencyError("error", 500, "Internal error")
+            if _in_progress_expired(existing, now, in_progress_ttl_seconds):
+                await session.delete(existing)
+                await session.commit()
+                session.add(
+                    ApiIdempotencyRecord(
+                        key=key,
+                        request_hash=payload_hash,
+                        status_code=None,
+                        response_json=None,
+                        created_at=now,
+                    )
+                )
+                await session.commit()
+                return None
             return _replay_or_conflict(existing, payload_hash)
     return None
 
@@ -103,6 +122,19 @@ async def abort_idempotent_request(
         if row is not None and row.response_json is None:
             await session.delete(row)
             await session.commit()
+
+
+def _in_progress_expired(
+    existing: ApiIdempotencyRecord,
+    now: datetime,
+    ttl_seconds: int,
+) -> bool:
+    if existing.response_json is not None and existing.status_code is not None:
+        return False
+    created = existing.created_at
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=ZoneInfo("UTC"))
+    return now - created >= timedelta(seconds=max(1, ttl_seconds))
 
 
 def _replay_or_conflict(

@@ -17,6 +17,13 @@ def run_sqlite_migrations(connection: Connection) -> None:
             )
         if "timezone" not in cols:
             connection.execute(text("ALTER TABLE reminders ADD COLUMN timezone VARCHAR(64)"))
+        if "created_via_api" not in cols:
+            connection.execute(
+                text(
+                    "ALTER TABLE reminders ADD COLUMN created_via_api BOOLEAN "
+                    "DEFAULT 0 NOT NULL"
+                )
+            )
 
     if inspector.has_table("pending_reminders"):
         cols = {c["name"] for c in inspector.get_columns("pending_reminders")}

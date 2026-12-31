@@ -19,7 +19,7 @@ from vpsbot.reminders.schedule_spec import (
     parsed_reminder_to_spec,
     validate_schedule_spec,
 )
-from vpsbot.reminders.service import create_reminder_from_spec
+from vpsbot.reminders.service import count_active_api_reminders, create_reminder_from_spec
 from vpsbot.scheduler.service import BotScheduler
 from vpsbot.utils.timezone import ensure_utc, format_local_labeled
 from vpsbot.utils.zones import ZoneTokenError, extract_zone_modifier
@@ -82,6 +82,9 @@ async def create_owner_reminders_from_text(
     session_factory: async_sessionmaker[AsyncSession],
     scheduler: BotScheduler,
     now_utc: datetime | None = None,
+    created_via_api: bool = False,
+    max_pending: int | None = None,
+    max_schedules_per_request: int | None = None,
 ) -> IntakeOutcome:
     """Parse /r-style text and schedule it for the configured owner only.
 
@@ -129,11 +132,23 @@ async def create_owner_reminders_from_text(
                     timezone=tz_name,
                 )
             specs.append(spec)
+        cap_error = await _api_cap_error(
+            specs,
+            owner_id=owner_id,
+            session_factory=session_factory,
+            created_via_api=created_via_api,
+            max_pending=max_pending,
+            max_schedules_per_request=max_schedules_per_request,
+            tz_name=tz_name,
+        )
+        if cap_error is not None:
+            return cap_error
         reminders = await _persist_specs(
             specs,
             owner_id=owner_id,
             session_factory=session_factory,
             scheduler=scheduler,
+            created_via_api=created_via_api,
         )
         return IntakeOutcome(
             status="scheduled",
@@ -180,11 +195,23 @@ async def create_owner_reminders_from_text(
             review_reason=spec.review_reason,
         )
 
+    cap_error = await _api_cap_error(
+        [spec],
+        owner_id=owner_id,
+        session_factory=session_factory,
+        created_via_api=created_via_api,
+        max_pending=max_pending,
+        max_schedules_per_request=max_schedules_per_request,
+        tz_name=spec.timezone or tz_name,
+    )
+    if cap_error is not None:
+        return cap_error
     reminders = await _persist_specs(
         [spec],
         owner_id=owner_id,
         session_factory=session_factory,
         scheduler=scheduler,
+        created_via_api=created_via_api,
     )
     return IntakeOutcome(
         status="scheduled",
@@ -194,12 +221,53 @@ async def create_owner_reminders_from_text(
     )
 
 
+async def _api_cap_error(
+    specs: list[ScheduleSpec],
+    *,
+    owner_id: int,
+    session_factory: async_sessionmaker[AsyncSession],
+    created_via_api: bool,
+    max_pending: int | None,
+    max_schedules_per_request: int | None,
+    tz_name: str,
+) -> IntakeOutcome | None:
+    if not created_via_api:
+        return None
+    if max_schedules_per_request is not None and len(specs) > max_schedules_per_request:
+        return IntakeOutcome(
+            status="invalid",
+            http_status=400,
+            error=(
+                f"This request would schedule {len(specs)} reminders. "
+                f"The API allows at most {max_schedules_per_request} per request."
+            ),
+            timezone=tz_name,
+        )
+    if max_pending is None:
+        return None
+    async with session_factory() as session:
+        pending = await count_active_api_reminders(session, owner_id)
+    if pending + len(specs) > max_pending:
+        return IntakeOutcome(
+            status="limit_reached",
+            http_status=409,
+            error=(
+                f"Too many pending API-created reminders "
+                f"({pending} of {max_pending} used). "
+                "Cancel some reminders and try again."
+            ),
+            timezone=tz_name,
+        )
+    return None
+
+
 async def _persist_specs(
     specs: list[ScheduleSpec],
     *,
     owner_id: int,
     session_factory: async_sessionmaker[AsyncSession],
     scheduler: BotScheduler,
+    created_via_api: bool = False,
 ) -> list[Reminder]:
     async with session_factory() as session:
         reminders = [
@@ -209,6 +277,7 @@ async def _persist_specs(
                 chat_id=owner_id,
                 notify_chat_id=owner_id,
                 spec=spec,
+                created_via_api=created_via_api,
             )
             for spec in specs
         ]

@@ -23,7 +23,13 @@ async def deliver_reminder(
     fired_at = datetime.now(ZoneInfo("UTC"))
     chat_id = reminder.notify_chat_id or reminder.chat_id
     prefix = "⏰ Reminder (delayed): " if late else "⏰ Reminder: "
-    await bot.send_message(chat_id, f"{prefix}{reminder.message}")
+    text = f"{prefix}{reminder.message}"
+    if reminder.created_via_api:
+        # API-created text is untrusted assistant input. Send it as plain text so
+        # HTML/Markdown in the reminder cannot inject formatting or hidden links.
+        await bot.send_message(chat_id, text, parse_mode=None)
+    else:
+        await bot.send_message(chat_id, text)
 
     session.add(
         SchedulerAuditLog(

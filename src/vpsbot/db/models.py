@@ -55,6 +55,7 @@ class Reminder(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime())
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_via_api: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class Feed(Base):

@@ -65,13 +65,14 @@ See `.env.example` for all variables:
 - `RSS_POLL_INTERVAL_MINUTES`
 - `DATABASE_PATH` — use `/data/bot.db` in Docker (named volume `bot_data`)
 - `DIGEST_GROUP_CHAT_ID` — supergroup id for the single daily digest channel
-- `REMINDER_API_KEY` — leave empty to keep the private reminder HTTP API off
+- `REMINDER_API_KEY` — leave empty (and leave `REMINDER_API_KEYS` empty) to keep the private reminder HTTP API off
+- `REMINDER_API_KEYS` — optional extra named keys as `name:key,name2:key2`
 
 Times are stored in **UTC** internally and shown in the timezone used for that reminder. `/timezone paris` switches the default to `Europe/Paris`. `/r call home at 8pm /sgt` schedules that one reminder in Singapore time.
 
 ### Private reminder API
 
-The bot can expose a small HTTP API so a trusted assistant can add, list, and cancel **your** reminders without pasting `/r` in Telegram. It is **off** until `REMINDER_API_KEY` is set. With no key, the process does not open a port and Telegram behaviour is unchanged.
+The bot can expose a small HTTP API so a trusted assistant can add, list, and cancel **your** reminders without pasting `/r` in Telegram. It is **off** until `REMINDER_API_KEY` or `REMINDER_API_KEYS` is set. With no key, the process does not open a port and Telegram behaviour is unchanged.
 
 Reminders created this way are normal owner reminders: they fire in your private chat with the bot, show up in `/list`, can be removed with `/cancel`, and survive restarts. The API always uses `TELEGRAM_ADMIN_USER_ID`. It cannot pick another user or chat, and it cannot touch feeds, digests, or settings.
 
@@ -87,7 +88,17 @@ Every reminder request needs:
 Authorization: Bearer <REMINDER_API_KEY>
 ```
 
-Create requests also need a unique `Idempotency-Key`. Retrying the same key with the same text returns the original result and does not create duplicates.
+You can keep that single key, or add named keys with `REMINDER_API_KEYS=phone:<key>,laptop:<key>`. Each key must be at least 32 characters. The process refuses to start if a key is shorter, or if `REMINDER_API_BIND` is not localhost unless `REMINDER_API_ALLOW_NONLOCAL_BIND=true`.
+
+Create requests also need a unique `Idempotency-Key`. Retrying the same key with the same text returns the original result and does not create duplicates. If a create is left in progress by a crash, a retry after `REMINDER_API_IDEMPOTENCY_IN_PROGRESS_SECONDS` (default 300) can proceed instead of staying stuck on 409.
+
+Failed authentication attempts count against the 30/minute rate limit. After `REMINDER_API_AUTH_FAIL_LIMIT` failures from the same address (default 5), that address is locked out for `REMINDER_API_AUTH_LOCKOUT_SECONDS` (default 60).
+
+The API will not keep more than `REMINDER_API_MAX_PENDING` active API-created reminders (default 200), and one request cannot schedule more than `REMINDER_API_MAX_SCHEDULES_PER_REQUEST` reminders (default 8). Hitting either cap returns a clear error and schedules nothing. Reminders created with `/r` do not count toward the API pending cap.
+
+When an API-created reminder fires, Telegram receives it as plain text (`parse_mode` off) so reminder text cannot inject formatting or hidden links. `/r` delivery is unchanged.
+
+Logs record the key **name**, reminder id, and status. They do not record the Authorization header, the key, the `Idempotency-Key`, or the reminder text.
 
 ```bash
 # Create (same text /r accepts, including comma-separated times and /sgt or /paris)
@@ -120,7 +131,7 @@ reminders.example.com {
 
 Then call `https://reminders.example.com/v1/reminders` with the same headers. An SSH tunnel is another option: `ssh -L 8787:127.0.0.1:8787 you@your-vps`.
 
-**Turn it off:** clear `REMINDER_API_KEY` in `.env` and recreate the container. **Rotate the key:** put a new value in `.env` and recreate the container. The old key stops working immediately.
+**Turn it off:** clear `REMINDER_API_KEY` and `REMINDER_API_KEYS` in `.env` and recreate the container. **Rotate a key:** put a new value in `.env` and recreate the container. The old key stops working immediately. **Revoke one named key:** delete that `name:key` entry from `REMINDER_API_KEYS` and recreate the container. The other keys keep working.
 
 ### Complex reminders (Jev)
 
@@ -176,7 +187,7 @@ src/vpsbot/
 
 The SQLite database persists in the `bot_data` Docker volume across restarts and image rebuilds.
 
-To enable the reminder API on the VPS, set `REMINDER_API_KEY` in `.env` to a long random value, then recreate the container with the same compose command. The API is reachable at `http://127.0.0.1:8787` on the server.
+To enable the reminder API on the VPS, set `REMINDER_API_KEY` in `.env` to a long random value (at least 32 characters), then recreate the container with the same compose command. The API is reachable at `http://127.0.0.1:8787` on the server. Optional named keys can go in `REMINDER_API_KEYS`.
 
 ## Scheduling notes
 

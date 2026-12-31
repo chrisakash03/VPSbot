@@ -149,6 +149,7 @@ def test_load_settings_disabled_without_key(monkeypatch, tmp_path):
     monkeypatch.setenv("RSS_POLL_INTERVAL_MINUTES", "30")
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "bot.db"))
     monkeypatch.delenv("REMINDER_API_KEY", raising=False)
+    monkeypatch.delenv("REMINDER_API_KEYS", raising=False)
     settings = load_settings()
     assert settings.reminder_api_enabled is False
     assert settings.reminder_api_key is None
