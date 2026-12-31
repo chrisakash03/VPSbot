@@ -56,6 +56,7 @@ class Reminder(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_via_api: Mapped[bool] = mapped_column(Boolean, default=False)
+    notify_thread_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Feed(Base):

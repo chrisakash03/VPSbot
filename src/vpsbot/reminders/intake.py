@@ -149,6 +149,8 @@ async def create_owner_reminders_from_text(
             session_factory=session_factory,
             scheduler=scheduler,
             created_via_api=created_via_api,
+            notify_chat_id=_api_notify_chat_id(settings, created_via_api, owner_id),
+            notify_thread_id=_api_notify_thread_id(settings, created_via_api),
         )
         return IntakeOutcome(
             status="scheduled",
@@ -212,6 +214,8 @@ async def create_owner_reminders_from_text(
         session_factory=session_factory,
         scheduler=scheduler,
         created_via_api=created_via_api,
+        notify_chat_id=_api_notify_chat_id(settings, created_via_api, owner_id),
+        notify_thread_id=_api_notify_thread_id(settings, created_via_api),
     )
     return IntakeOutcome(
         status="scheduled",
@@ -261,6 +265,18 @@ async def _api_cap_error(
     return None
 
 
+def _api_notify_chat_id(settings: Settings, created_via_api: bool, owner_id: int) -> int:
+    if created_via_api and settings.reminder_api_chat_id is not None:
+        return settings.reminder_api_chat_id
+    return owner_id
+
+
+def _api_notify_thread_id(settings: Settings, created_via_api: bool) -> int | None:
+    if created_via_api and settings.reminder_api_chat_id is not None:
+        return settings.reminder_api_thread_id
+    return None
+
+
 async def _persist_specs(
     specs: list[ScheduleSpec],
     *,
@@ -268,16 +284,20 @@ async def _persist_specs(
     session_factory: async_sessionmaker[AsyncSession],
     scheduler: BotScheduler,
     created_via_api: bool = False,
+    notify_chat_id: int | None = None,
+    notify_thread_id: int | None = None,
 ) -> list[Reminder]:
+    delivery_chat_id = notify_chat_id if notify_chat_id is not None else owner_id
     async with session_factory() as session:
         reminders = [
             await create_reminder_from_spec(
                 session,
                 user_id=owner_id,
                 chat_id=owner_id,
-                notify_chat_id=owner_id,
+                notify_chat_id=delivery_chat_id,
                 spec=spec,
                 created_via_api=created_via_api,
+                notify_thread_id=notify_thread_id,
             )
             for spec in specs
         ]

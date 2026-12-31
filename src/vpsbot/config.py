@@ -75,6 +75,8 @@ class Settings:
     reminder_api_auth_lockout_seconds: int = 60
     reminder_api_idempotency_in_progress_seconds: int = 300
     reminder_api_trusted_proxies: str = "127.0.0.0/8,::1/128,172.16.0.0/12"
+    reminder_api_chat_id: int | None = None
+    reminder_api_thread_id: int | None = None
 
     @property
     def database_url_async(self) -> str:
@@ -145,6 +147,8 @@ def load_settings() -> Settings:
             "REMINDER_API_IDEMPOTENCY_IN_PROGRESS_SECONDS", 300
         ),
         reminder_api_trusted_proxies=_load_reminder_api_trusted_proxies(),
+        reminder_api_chat_id=_optional_int("REMINDER_API_CHAT_ID"),
+        reminder_api_thread_id=_load_reminder_api_thread_id(),
     )
 
 
@@ -153,6 +157,19 @@ def _optional_int(name: str) -> int | None:
     if not raw or not raw.strip():
         return None
     return int(raw.strip())
+
+
+def _load_reminder_api_thread_id() -> int | None:
+    thread_id = _optional_int("REMINDER_API_THREAD_ID")
+    if thread_id is None:
+        return None
+    if _optional_int("REMINDER_API_CHAT_ID") is None:
+        raise RuntimeError(
+            "REMINDER_API_THREAD_ID requires REMINDER_API_CHAT_ID to be set."
+        )
+    if thread_id < 1:
+        raise RuntimeError("REMINDER_API_THREAD_ID must be a positive topic id.")
+    return thread_id
 
 
 def _positive_int(name: str, default: int) -> int:

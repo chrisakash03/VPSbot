@@ -25,6 +25,7 @@ async def create_reminder_from_spec(
     notify_chat_id: int,
     spec: ScheduleSpec,
     created_via_api: bool = False,
+    notify_thread_id: int | None = None,
 ) -> Reminder:
     parsed = spec.to_parsed_reminder()
     return await create_reminder(
@@ -38,6 +39,7 @@ async def create_reminder_from_spec(
         recurrence_rule=parsed.recurrence_rule,
         timezone=spec.timezone,
         created_via_api=created_via_api,
+        notify_thread_id=notify_thread_id,
     )
 
 
@@ -53,6 +55,7 @@ async def create_reminder(
     recurrence_rule: dict | None,
     timezone: str | None = None,
     created_via_api: bool = False,
+    notify_thread_id: int | None = None,
 ) -> Reminder:
     now = datetime.now(ZoneInfo("UTC"))
     reminder = Reminder(
@@ -67,6 +70,7 @@ async def create_reminder(
         active=True,
         timezone=timezone,
         created_via_api=created_via_api,
+        notify_thread_id=notify_thread_id,
     )
     session.add(reminder)
     await session.commit()

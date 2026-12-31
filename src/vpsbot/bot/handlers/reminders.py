@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
+from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from vpsbot.bot.delivery import resolve_notify_chat_id, strip_pm_modifier
@@ -345,8 +346,21 @@ async def on_reminder_clarify(query: CallbackQuery, ctx: BotContext) -> None:
     )
 
 
+def _group_manage_denied(message: Message, ctx: BotContext) -> bool:
+    if message.chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        return False
+    if message.from_user is None:
+        return True
+    return message.from_user.id != ctx.settings.telegram_admin_user_id
+
+
 @router.message(Command("list"))
 async def cmd_list(message: Message, ctx: BotContext) -> None:
+    if not message.from_user:
+        return
+    if _group_manage_denied(message, ctx):
+        await message.answer("Only the owner can list reminders in this group.")
+        return
     async with ctx.session_factory() as session:
         reminders = await list_active_reminders(session, message.from_user.id)
         default_tz = await get_user_timezone(
@@ -385,6 +399,11 @@ async def cmd_list(message: Message, ctx: BotContext) -> None:
 
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, ctx: BotContext) -> None:
+    if not message.from_user:
+        return
+    if _group_manage_denied(message, ctx):
+        await message.answer("Only the owner can cancel reminders in this group.")
+        return
     async with ctx.session_factory() as session:
         reminders = await list_active_reminders(session, message.from_user.id)
     if not reminders:
@@ -410,6 +429,13 @@ async def on_cancel_pick(query: CallbackQuery, ctx: BotContext) -> None:
     if not query.data or not query.from_user:
         return
     reminder_id = int(query.data.split(":", 1)[1])
+    if (
+        query.message
+        and query.message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
+        and query.from_user.id != ctx.settings.telegram_admin_user_id
+    ):
+        await query.answer("Only the owner can cancel reminders in this group.", show_alert=True)
+        return
     async with ctx.session_factory() as session:
         reminder = await get_reminder(session, reminder_id, query.from_user.id)
         if not reminder:

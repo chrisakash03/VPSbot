@@ -24,6 +24,10 @@ def run_sqlite_migrations(connection: Connection) -> None:
                     "DEFAULT 0 NOT NULL"
                 )
             )
+        if "notify_thread_id" not in cols:
+            connection.execute(
+                text("ALTER TABLE reminders ADD COLUMN notify_thread_id INTEGER")
+            )
 
     if inspector.has_table("pending_reminders"):
         cols = {c["name"] for c in inspector.get_columns("pending_reminders")}
