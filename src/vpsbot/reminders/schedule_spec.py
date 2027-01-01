@@ -44,7 +44,10 @@ class ScheduleSpec:
     start_at_utc: datetime
     recurrence: RecurrenceKind
     interval_days: int | None = None
+    interval_weeks: int | None = None
     weekday: int | None = None
+    weekdays: list[int] | None = None
+    series_slots: list[dict] | None = None
     end: ScheduleEnd = field(default_factory=ScheduleEnd)
     source: ParseSource = ParseSource.FAST
     review: ReviewAction = ReviewAction.AUTO
@@ -72,8 +75,16 @@ class ScheduleSpec:
                 rule["timezone"] = self.timezone
             if self.weekday is not None:
                 rule["weekday"] = self.weekday
+            if self.weekdays:
+                rule["weekdays"] = list(self.weekdays)
+                if self.weekday is None and len(self.weekdays) == 1:
+                    rule["weekday"] = self.weekdays[0]
             if self.interval_days is not None:
                 rule["interval_days"] = self.interval_days
+            if self.interval_weeks is not None:
+                rule["interval_weeks"] = self.interval_weeks
+            if self.series_slots:
+                rule["series_slots"] = list(self.series_slots)
             if self.end.kind == EndKind.UNTIL_UTC and self.end.until_utc:
                 rule["ends_at"] = self.end.until_utc.isoformat()
             if self.end.kind == EndKind.MAX_OCCURRENCES and self.end.remaining_occurrences:
@@ -97,7 +108,10 @@ class ScheduleSpec:
             "start_at_utc": self.start_at_utc.isoformat(),
             "recurrence": self.recurrence.value,
             "interval_days": self.interval_days,
+            "interval_weeks": self.interval_weeks,
             "weekday": self.weekday,
+            "weekdays": self.weekdays,
+            "series_slots": self.series_slots,
             "end": {
                 "kind": self.end.kind.value,
                 "until_utc": self.end.until_utc.isoformat() if self.end.until_utc else None,
@@ -123,7 +137,10 @@ class ScheduleSpec:
             start_at_utc=datetime.fromisoformat(data["start_at_utc"]),
             recurrence=RecurrenceKind(data["recurrence"]),
             interval_days=data.get("interval_days"),
+            interval_weeks=data.get("interval_weeks"),
             weekday=data.get("weekday"),
+            weekdays=data.get("weekdays"),
+            series_slots=data.get("series_slots"),
             end=ScheduleEnd(
                 kind=EndKind(end_data.get("kind", "none")),
                 until_utc=datetime.fromisoformat(until) if until else None,
@@ -159,12 +176,17 @@ def parsed_reminder_to_spec(parsed: ParsedReminder, source: ParseSource = ParseS
             duration_days=int(rule["duration_days"]),
         )
     weekday = rule.get("weekday")
+    raw_days = rule.get("weekdays")
+    weekdays = [int(day) for day in raw_days] if isinstance(raw_days, list) else None
     return ScheduleSpec(
         message=parsed.message,
         start_at_utc=parsed.fire_at_utc,
         recurrence=parsed.recurrence,
         interval_days=rule.get("interval_days"),
+        interval_weeks=rule.get("interval_weeks"),
         weekday=int(weekday) if weekday is not None else None,
+        weekdays=weekdays,
+        series_slots=rule.get("series_slots"),
         end=end,
         source=source,
         review=ReviewAction.AUTO,

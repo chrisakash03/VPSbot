@@ -28,6 +28,10 @@ _TOMORROW_SLANG = re.compile(
     re.I,
 )
 # Longer abbrevs first so "thurs" is not read as "thu".
+_WEEKDAY_PLURAL = re.compile(
+    r"\b(mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\b",
+    re.I,
+)
 _WEEKDAY_ABBREV = re.compile(
     r"\b(thurs|thur|thu|tues|tue|mon|wed|fri|sat|sun)\b",
     re.I,
@@ -44,13 +48,25 @@ _WEEKDAY_ABBREV_MAP = {
     "sat": "saturday",
     "sun": "sunday",
 }
-_ABBREV_PREP = re.compile(r"\b(?:this|next|coming|on|by|every)\s+$", re.I)
+_ABBREV_PREP = re.compile(
+    r"\b(?:this|next|coming|on|by|every)\s+$"
+    r"|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)"
+    r"\s*(?:,|/|&|and)\s*$",
+    re.I,
+)
 _ABBREV_BEFORE_CLOCK = re.compile(
-    r"^\s*(?:at|on|by|around)?\s*(?:\d{1,2}(?::\d{2}|\.\d{2})?|\d{3,4})\s*(?:a\.?m\.?|p\.?m\.?)\b",
+    r"^\s*(?:at|on|by|around)?\s*(?:"
+    r"\d{1,2}:\d{2}(?:\s*(?:a\.?m\.?|p\.?m\.?))?"
+    r"|(?:\d{1,2}(?:\.\d{2})?|\d{3,4})\s*(?:a\.?m\.?|p\.?m\.?)"
+    r")\b",
     re.I,
 )
 _ABBREV_AFTER_CLOCK = re.compile(
-    r"(?:\d{1,2}(?::\d{2}|\.\d{2})?|\d{3,4})\s*(?:a\.?m\.?|p\.?m\.?)\s*(?:at|on|by|around)?\s*$",
+    r"(?:"
+    r"\d{1,2}:\d{2}(?:\s*(?:a\.?m\.?|p\.?m\.?))?"
+    r"|(?:\d{1,2}(?:\.\d{2})?|\d{3,4})\s*(?:a\.?m\.?|p\.?m\.?)"
+    r")\s*(?:at|on|by|around)?\s*$",
     re.I,
 )
 
@@ -84,6 +100,7 @@ def normalize_reminder_text(text: str) -> str:
     text = re.sub(r"^(?:/r(?:@[\w]+)?\s+)+", "", text.strip(), flags=re.I)
     text = re.sub(r"\beveryday\b", "every day", text, flags=re.I)
     text = _TOMORROW_SLANG.sub("tomorrow", text)
+    text = _WEEKDAY_PLURAL.sub(lambda match: match.group(1)[:-1], text)
     text = _expand_weekday_abbreviations(text)
     # "11pm. today" breaks dateparser; the period splits time from "today".
     return _AMPM_TRAILING_PERIOD.sub(r"\1", text)

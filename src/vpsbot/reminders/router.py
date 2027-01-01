@@ -3,11 +3,10 @@ from __future__ import annotations
 import re
 
 from vpsbot.db.models import RecurrenceKind
-from vpsbot.reminders.parsing import ParseError, ParsedReminder
+from vpsbot.reminders.parsing import ClarifyError, ParseError, ParsedReminder
 from vpsbot.reminders.text_normalize import interval_days_from_text
 
 _BOUND_NEEDS_JEV: list[re.Pattern[str]] = [
-    re.compile(r"\buntil\b", re.I),
     re.compile(r"\bfor\s+\d+\s+months?\b", re.I),
 ]
 
@@ -17,7 +16,6 @@ COMPLEX_HEURISTICS: list[re.Pattern[str]] = [
     re.compile(r"\bfor\s+the\s+next\b", re.I),
     re.compile(r"\bfor\s+\d+\s+(days?|weeks?|months?)\b", re.I),
     re.compile(r"\b\d+\s+times\b", re.I),
-    re.compile(r"\buntil\b", re.I),
 ]
 
 
@@ -46,6 +44,8 @@ def should_invoke_jev(
     if _fast_interval_is_complete(text, fast_result):
         return False
     if error is not None:
+        if isinstance(error, ClarifyError):
+            return False
         # Simple time-only phrases should stay on the fast path after parsing fixes.
         if "Could not find a date or time" in str(error):
             return True
@@ -57,6 +57,8 @@ def should_invoke_jev(
     lowered = text.lower()
     if fast_result and fast_result.recurrence == RecurrenceKind.NONE:
         if re.search(r"\bevery\b", lowered) or re.search(r"\brepeat\b", lowered):
+            return True
+        if re.search(r"\b(?:fortnightly|bi-?weekly|twice\s+a\s+week)\b", lowered):
             return True
     if fast_result and re.search(r"\bevery\s+\d+\s+days?\b", lowered):
         if fast_result.recurrence != RecurrenceKind.INTERVAL:

@@ -71,29 +71,36 @@ async def test_pipeline_parses_every_n_days_without_jev():
 
 
 @pytest.mark.asyncio
-async def test_pipeline_still_invokes_jev_for_until():
+async def test_pipeline_asks_for_a_full_until_date():
     now = datetime(2026, 1, 1, 10, 0, tzinfo=ZoneInfo("UTC"))
-    fake_spec = ScheduleSpec(
-        message="task",
-        start_at_utc=datetime(2026, 1, 1, 20, 0, tzinfo=ZoneInfo("UTC")),
-        recurrence=RecurrenceKind.INTERVAL,
-        interval_days=2,
-        end=ScheduleEnd(kind=EndKind.DURATION_DAYS, duration_days=14),
-        source=ParseSource.JEV,
-        confidence=0.9,
-    )
-    with patch(
-        "vpsbot.reminders.pipeline.parse_with_jev",
-        new=AsyncMock(return_value=fake_spec),
-    ) as jev:
+    jev = AsyncMock()
+    with patch("vpsbot.reminders.pipeline.parse_with_jev", new=jev):
         result = await parse_reminder_pipeline(
             "every 2 days at 8pm until march do task",
             _settings(),
             now_utc=now,
         )
-    jev.assert_awaited()
+    jev.assert_not_called()
+    assert result.spec is None
+    assert result.error
+    assert "until" in result.error.lower() or "end date" in result.error.lower()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_parses_until_a_full_date_without_jev():
+    now = datetime(2026, 1, 1, 10, 0, tzinfo=ZoneInfo("UTC"))
+    jev = AsyncMock()
+    with patch("vpsbot.reminders.pipeline.parse_with_jev", new=jev):
+        result = await parse_reminder_pipeline(
+            "every 2 days at 8pm until 1 March 2026 do task",
+            _settings(),
+            now_utc=now,
+        )
+    jev.assert_not_called()
     assert result.spec is not None
     assert result.spec.recurrence == RecurrenceKind.INTERVAL
+    assert result.spec.end.kind == EndKind.UNTIL_UTC
+    assert result.spec.message == "do task"
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ from vpsbot.reminders.formatting import (
     format_multi_schedule_summary,
     format_schedule_preview,
     format_schedule_summary,
+    recurrence_label_for_rule,
 )
 from vpsbot.reminders.parsing import ParseError, parse_multi_time_reminders
 from vpsbot.reminders.pending import delete_pending, get_pending, save_pending
@@ -134,6 +135,7 @@ async def process_reminder_request(
                 specs,
                 tz_name,
                 deliver_via_pm=deliver_via_pm,
+                reminder_ids=[reminder.id for reminder in reminders],
             )
         )
         return
@@ -373,8 +375,8 @@ async def cmd_list(message: Message, ctx: BotContext) -> None:
     for rem in reminders:
         zone = rem.timezone or default_tz
         when = format_local_labeled(rem.next_fire_at, zone)
-        recur = f" ({rem.recurrence})" if rem.recurrence != "none" else ""
         extra = ""
+        recur = ""
         if rem.recurrence_rule and rem.recurrence != RecurrenceKind.NONE.value:
             import json
             from datetime import datetime
@@ -383,10 +385,13 @@ async def cmd_list(message: Message, ctx: BotContext) -> None:
             if not rem.timezone and rule.get("timezone"):
                 zone = rule["timezone"]
                 when = format_local_labeled(rem.next_fire_at, zone)
+            recur = f" ({recurrence_label_for_rule(rem.recurrence, rule)})"
             if rule.get("remaining_occurrences") is not None:
                 extra = f" [{rule['remaining_occurrences']} left]"
             elif rule.get("ends_at"):
                 extra = f" [until {format_local_labeled(datetime.fromisoformat(rule['ends_at']), zone)}]"
+        elif rem.recurrence != "none":
+            recur = f" ({rem.recurrence})"
         dm = ""
         if (
             rem.notify_chat_id == message.from_user.id

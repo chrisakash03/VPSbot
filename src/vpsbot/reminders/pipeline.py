@@ -9,7 +9,7 @@ from vpsbot.config import Settings
 from vpsbot.reminders.bounds import apply_end_bound_from_text, fast_bounded_spec_if_complete
 from vpsbot.reminders.text_normalize import interval_days_from_text, normalize_reminder_text
 from vpsbot.reminders.jev.client import parse_with_jev
-from vpsbot.reminders.parsing import ParseError, parse_reminder_text
+from vpsbot.reminders.parsing import ClarifyError, ParseError, parse_reminder_text
 from vpsbot.reminders.router import should_invoke_jev
 from vpsbot.reminders.schedule_spec import (
     ParseSource,
@@ -77,6 +77,8 @@ async def parse_reminder_pipeline(
 
     try:
         fast_result = parse_reminder_text(text, zone, now_utc=now_utc)
+    except ClarifyError as exc:
+        return PipelineResult(error=str(exc))
     except ParseError as exc:
         fast_error = exc
 

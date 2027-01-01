@@ -11,6 +11,14 @@ import dateparser
 from dateparser.search import search_dates
 
 from vpsbot.db.models import RecurrenceKind
+from vpsbot.reminders.schedule_parse import (
+    ExtractedSchedule,
+    ScheduleClarify,
+    WeekdaySlot,
+    blank_spans,
+    extract_schedule,
+    extract_weekday_slots,
+)
 from vpsbot.reminders.text_normalize import (
     interval_days_from_text,
     normalize_reminder_text,
@@ -77,7 +85,8 @@ RECURRENCE_PATTERNS: list[tuple[re.Pattern[str], RecurrenceKind, str]] = [
 
 # Times like 12:48pm, 1250pm, 11.00pm, 9 am (dateparser.search often misses these).
 _TIME_TOKEN = re.compile(
-    r"\b(?P<t>(?:\d{1,2}:\d{2}|\d{1,2}\.\d{2}|\d{3,4}|\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?))\b",
+    r"\b(?P<t>(?:\d{1,2}:\d{2}(?:\s*(?:a\.?m\.?|p\.?m\.?))?|"
+    r"(?:\d{1,2}\.\d{2}|\d{3,4}|\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?)))\b",
     re.I,
 )
 _DAY_ANCHOR = re.compile(r"\b(today|tomorrow|tonight)\b", re.I)
@@ -133,6 +142,10 @@ class ParseError(Exception):
     pass
 
 
+class ClarifyError(ParseError):
+    """Ambiguous schedule wording. Nothing should be stored."""
+
+
 # "now" is the current instant. It shows up in reminder text ("can do now")
 # and should not be a second fire time.
 _NOW_FRAGMENT = re.compile(r"^now(?:\s*\+)?$", re.I)
@@ -160,7 +173,31 @@ def _strip_phrase(text: str, phrase: str) -> str:
     return re.sub(re.escape(phrase), "", text, flags=re.IGNORECASE).strip()
 
 
-def _detect_recurrence(text: str) -> tuple[RecurrenceKind, str | None, str, int | None]:
+def _extract_or_clarify(
+    text: str,
+    tz_name: str,
+    now_utc: datetime | None = None,
+) -> ExtractedSchedule:
+    try:
+        return extract_schedule(text, tz_name, now_utc)
+    except ScheduleClarify as exc:
+        raise ClarifyError(str(exc)) from exc
+
+
+def _detect_recurrence(
+    text: str,
+    tz_name: str = "UTC",
+    now_utc: datetime | None = None,
+) -> tuple[RecurrenceKind, str | None, str, int | None]:
+    extracted = _extract_or_clarify(text, tz_name, now_utc)
+    remainder = blank_spans(text, extracted.spans)
+    if extracted.recurrence != RecurrenceKind.NONE:
+        return (
+            extracted.recurrence,
+            extracted.phrase,
+            remainder,
+            extracted.interval_days,
+        )
     interval = interval_days_from_text(text)
     if interval is not None:
         n, phrase = interval
@@ -215,6 +252,12 @@ def _normalize_time_token(token: str) -> str | None:
     m = re.match(r"^(\d{1,2}):(\d{2})\s*(am|pm)$", raw)
     if m:
         return f"{int(m.group(1))}:{m.group(2)}{m.group(3)}"
+    m = re.match(r"^(\d{1,2}):(\d{2})$", raw)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return f"{hour}:{minute:02d}"
+        return None
     m = re.match(r"^(\d{3,4})\s*(am|pm)$", raw)
     if m:
         digits = m.group(1)
@@ -490,6 +533,11 @@ def _clean_message(
 ) -> str:
     settings = _dateparser_settings(tz_name, now_utc)
     working = strip_schedule_duration_phrases(text)
+    try:
+        extracted = extract_schedule(working, tz_name, now_utc)
+        working = blank_spans(working, extracted.spans)
+    except ScheduleClarify:
+        pass
     interval = interval_days_from_text(working)
     if interval is not None:
         working = _strip_phrase(working, interval[1])
@@ -526,26 +574,89 @@ def _clean_message(
     return working or "Reminder"
 
 
+def _until_utc(until_on: date, tz_name: str) -> datetime:
+    local = datetime(
+        until_on.year,
+        until_on.month,
+        until_on.day,
+        23,
+        59,
+        tzinfo=ZoneInfo(tz_name),
+    )
+    return local.astimezone(ZoneInfo("UTC"))
+
+
+def _first_structured_fire(
+    text: str,
+    extracted: ExtractedSchedule,
+    tz_name: str,
+    now_utc: datetime,
+) -> datetime:
+    token = _find_time_token(text)
+    if not token or not _normalize_time_token(token):
+        raise ParseError("Could not find a date or time. Try something like 'tomorrow at 5pm'.")
+    tz = ZoneInfo(tz_name)
+    local_now = now_utc.astimezone(tz)
+    start = extracted.start_on or local_now.date()
+    if extracted.start_on is not None and extracted.start_on < local_now.date():
+        probe = _clock_on_date(extracted.start_on, token, tz_name)
+        if probe is not None:
+            raise ParseError(
+                f"That time is in the past ({format_local(to_utc(probe, tz_name), tz_name)}; "
+                f"now is {format_local(now_utc, tz_name)} in {tz_name}). "
+                "Please choose a future date and time."
+            )
+    weekdays = extracted.weekdays
+    day = start
+    for _ in range(400):
+        if weekdays and day.weekday() not in weekdays:
+            day += timedelta(days=1)
+            continue
+        local = _clock_on_date(day, token, tz_name)
+        if local is None:
+            break
+        if _utc_minute(local, tz_name) > _utc_minute(now_utc, "UTC"):
+            return to_utc(local, tz_name)
+        if extracted.start_on is not None and day == extracted.start_on and not weekdays:
+            raise ParseError(
+                f"That time is in the past ({format_local(to_utc(local, tz_name), tz_name)}; "
+                f"now is {format_local(now_utc, tz_name)} in {tz_name}). "
+                "Please choose a future date and time."
+            )
+        day += timedelta(days=1)
+    raise ParseError("Could not find a future time for that schedule.")
+
+
 def parse_reminder_text(text: str, tz_name: str, now_utc: datetime | None = None) -> ParsedReminder:
     """Parse free-text reminder input into message, UTC fire time, and recurrence."""
     now_utc = now_utc or datetime.now(ZoneInfo("UTC"))
     text = normalize_reminder_text(text)
-    recurrence, phrase, remainder, interval_days = _detect_recurrence(text)
-    anchor_text = remainder if phrase else text
-    # "every saturday at 10am" strips the day before the clock is read, which
-    # would fire today. Put the weekday back so the first fire is that day.
-    if (
-        phrase
-        and _explicit_day_anchor(anchor_text) is None
-        and _explicit_calendar_span(anchor_text) is None
-    ):
-        named_weekday = _extract_weekday(phrase)
-        if named_weekday is not None and _schedule_weekday_match(anchor_text) is None:
-            anchor_text = f"{_weekday_name(named_weekday)} {anchor_text}"
-    try:
-        fire_at = _parse_anchor_datetime(anchor_text, tz_name, now_utc)
-    except ParseError:
-        raise
+    extracted = _extract_or_clarify(text, tz_name, now_utc)
+    recurrence, phrase, remainder, interval_days = _detect_recurrence(text, tz_name, now_utc)
+    if extracted.recurrence != RecurrenceKind.NONE:
+        recurrence = extracted.recurrence
+        phrase = extracted.phrase
+        remainder = blank_spans(text, extracted.spans)
+        interval_days = extracted.interval_days
+    anchor_text = remainder if (phrase or extracted.spans) else text
+    use_structured = bool(extracted.weekdays or extracted.start_on)
+    if use_structured:
+        fire_at = _first_structured_fire(text, extracted, tz_name, now_utc)
+    else:
+        # "every saturday at 10am" strips the day before the clock is read, which
+        # would fire today. Put the weekday back so the first fire is that day.
+        if (
+            phrase
+            and _explicit_day_anchor(anchor_text) is None
+            and _explicit_calendar_span(anchor_text) is None
+        ):
+            named_weekday = _extract_weekday(phrase)
+            if named_weekday is not None and _schedule_weekday_match(anchor_text) is None:
+                anchor_text = f"{_weekday_name(named_weekday)} {anchor_text}"
+        try:
+            fire_at = _parse_anchor_datetime(anchor_text, tz_name, now_utc)
+        except ParseError:
+            raise
     fire_at = fire_at.replace(second=0, microsecond=0)
     now_cmp = now_utc.replace(second=0, microsecond=0)
     if fire_at <= now_cmp:
@@ -556,7 +667,23 @@ def parse_reminder_text(text: str, tz_name: str, now_utc: datetime | None = None
         )
 
     message = _clean_message(text, tz_name, phrase, now_utc)
-    rule = _rule_for_fire(fire_at, recurrence, phrase, interval_days, tz_name)
+    rule = _rule_for_fire(
+        fire_at,
+        recurrence,
+        phrase,
+        interval_days,
+        tz_name,
+        extracted=extracted,
+    )
+    if extracted.until_on is not None:
+        if recurrence == RecurrenceKind.NONE:
+            raise ClarifyError("Until needs a repeating reminder, such as 'every monday at 9pm until 1 March 2027'.")
+        ends_at = _until_utc(extracted.until_on, tz_name)
+        if ends_at <= fire_at:
+            raise ParseError("The end date must be after the first reminder.")
+        if rule is None:
+            rule = {}
+        rule["ends_at"] = ends_at.isoformat()
     return ParsedReminder(
         message=message,
         fire_at_utc=fire_at,
@@ -668,18 +795,23 @@ def _clock_on_date(day: date, token: str, tz_name: str) -> datetime | None:
     normalized = _normalize_time_token(token)
     if not normalized:
         return None
-    match = re.match(r"^(\d{1,2})(?::(\d{2}))?(am|pm)$", normalized)
+    match = re.match(r"^(\d{1,2})(?::(\d{2}))?(am|pm)?$", normalized)
     if not match:
         return None
     hour = int(match.group(1))
     minute = int(match.group(2) or 0)
-    if hour < 1 or hour > 12 or minute > 59:
-        return None
     ampm = match.group(3)
-    if ampm == "am":
-        hour = 0 if hour == 12 else hour
-    elif hour != 12:
-        hour += 12
+    if minute > 59:
+        return None
+    if ampm:
+        if hour < 1 or hour > 12:
+            return None
+        if ampm == "am":
+            hour = 0 if hour == 12 else hour
+        elif hour != 12:
+            hour += 12
+    elif hour > 23:
+        return None
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=ZoneInfo(tz_name))
 
 
@@ -730,7 +862,7 @@ def _weekday_in_following_week(today: date, weekday: int) -> date:
 def _slot_time_phrase(slot: str, tz_name: str, now_utc: datetime) -> str:
     """Turn one comma slot into a single date phrase the fast parser accepts."""
     working = strip_schedule_duration_phrases(slot)
-    recurrence, phrase, remainder, _interval = _detect_recurrence(working)
+    recurrence, phrase, remainder, _interval = _detect_recurrence(working, tz_name, now_utc)
     if recurrence != RecurrenceKind.NONE and phrase:
         working = remainder
     next_day = _NEXT_WEEKDAY.search(working)
@@ -748,6 +880,11 @@ def _slot_time_phrase(slot: str, tz_name: str, now_utc: datetime) -> str:
 def _message_fragment(slot: str, recurrence_phrase: str | None) -> str:
     """Task words left in one comma part after its clock time and day are removed."""
     working = strip_schedule_duration_phrases(slot)
+    try:
+        extracted = extract_schedule(working, "UTC")
+        working = blank_spans(working, extracted.spans)
+    except ScheduleClarify:
+        pass
     interval = interval_days_from_text(working)
     if interval is not None:
         working = _strip_phrase(working, interval[1])
@@ -773,7 +910,7 @@ def _message_fragment(slot: str, recurrence_phrase: str | None) -> str:
 def _clock_phrase(slot: str, carried_day: str | None, tz_name: str, now_utc: datetime) -> tuple[str, str]:
     """Return a day-and-time phrase, and the day later bare times should keep."""
     working = strip_schedule_duration_phrases(slot)
-    _recurrence, phrase, remainder, _interval = _detect_recurrence(working)
+    _recurrence, phrase, remainder, _interval = _detect_recurrence(working, tz_name, now_utc)
     if phrase:
         working = remainder
     day = _explicit_day_phrase(working) or carried_day or "today"
@@ -790,14 +927,21 @@ def _rule_for_fire(
     phrase: str | None,
     interval_days: int | None,
     tz_name: str,
+    extracted: ExtractedSchedule | None = None,
 ) -> dict[str, Any] | None:
     if recurrence == RecurrenceKind.NONE:
         return None
     local = fire_at.astimezone(ZoneInfo(tz_name))
+    weekdays = list(extracted.weekdays) if extracted and extracted.weekdays else []
+    weekday = weekdays[0] if len(weekdays) == 1 else _extract_weekday(phrase or "")
+    if not weekdays and recurrence in {RecurrenceKind.WEEKLY, RecurrenceKind.FORTNIGHTLY}:
+        weekdays = [weekday if weekday is not None else local.weekday()]
+        weekday = weekdays[0]
     rule: dict[str, Any] = {
         "kind": recurrence.value,
         "anchor_utc": fire_at.isoformat(),
-        "weekday": _extract_weekday(phrase or ""),
+        "weekday": weekday,
+        "weekdays": weekdays or None,
         "month": local.month,
         "day": local.day,
         "hour": local.hour,
@@ -806,7 +950,112 @@ def _rule_for_fire(
     }
     if interval_days is not None:
         rule["interval_days"] = interval_days
+    interval_weeks = extracted.interval_weeks if extracted else None
+    if interval_weeks is None and recurrence == RecurrenceKind.FORTNIGHTLY:
+        interval_weeks = 2
+    if interval_weeks is None and recurrence == RecurrenceKind.WEEKLY:
+        interval_weeks = 1
+    if interval_weeks is not None:
+        rule["interval_weeks"] = interval_weeks
+    if extracted and extracted.start_on is not None:
+        rule["start_on"] = extracted.start_on.isoformat()
     return rule
+
+
+def _slot_hour_minute(token: str, tz_name: str) -> tuple[int, int]:
+    local = _clock_on_date(date(2027, 1, 1), token, tz_name)
+    if local is None:
+        raise ParseError(f"Could not use '{token}'.")
+    return local.hour, local.minute
+
+
+def _first_fire_for_slot(
+    slot: WeekdaySlot,
+    extracted: ExtractedSchedule,
+    tz_name: str,
+    now_utc: datetime,
+) -> datetime:
+    local_now = now_utc.astimezone(ZoneInfo(tz_name))
+    start = extracted.start_on or local_now.date()
+    day = start
+    for _ in range(400):
+        if day.weekday() != slot.weekday:
+            day += timedelta(days=1)
+            continue
+        local = _clock_on_date(day, slot.time_token, tz_name)
+        if local is None:
+            break
+        if _utc_minute(local, tz_name) > _utc_minute(now_utc, "UTC"):
+            if extracted.interval_weeks and extracted.interval_weeks > 1 and extracted.start_on:
+                # Keep the first fire on the start week when a start date was named.
+                pass
+            return to_utc(local, tz_name)
+        day += timedelta(days=1)
+    raise ParseError("Could not find a future time for that schedule.")
+
+
+def parse_weekday_slot_reminders(
+    text: str,
+    tz_name: str,
+    now_utc: datetime | None = None,
+) -> list[ParsedReminder] | None:
+    """Split per-day clocks into one reminder per slot. None when this is not that shape."""
+    now_utc = now_utc or datetime.now(ZoneInfo("UTC"))
+    text = normalize_reminder_text(text)
+    if len(extract_weekday_slots(text)) < 2:
+        return None
+    extracted = _extract_or_clarify(text, tz_name, now_utc)
+    if len(extracted.slots) < 2:
+        return None
+    if extracted.recurrence == RecurrenceKind.NONE:
+        extracted.recurrence = RecurrenceKind.WEEKLY
+        extracted.interval_weeks = 1
+    message = _clean_message(text, tz_name, extracted.phrase, now_utc)
+    series_slots = []
+    parsed: list[ParsedReminder] = []
+    for slot in extracted.slots:
+        hour, minute = _slot_hour_minute(slot.time_token, tz_name)
+        series_slots.append({"weekday": slot.weekday, "hour": hour, "minute": minute})
+    for slot in extracted.slots:
+        fire_at = _first_fire_for_slot(slot, extracted, tz_name, now_utc).replace(
+            second=0, microsecond=0
+        )
+        slot_extracted = ExtractedSchedule(
+            recurrence=extracted.recurrence,
+            weekdays=(slot.weekday,),
+            interval_weeks=extracted.interval_weeks,
+            interval_days=extracted.interval_days,
+            start_on=extracted.start_on,
+            until_on=extracted.until_on,
+            phrase=extracted.phrase,
+        )
+        rule = _rule_for_fire(
+            fire_at,
+            extracted.recurrence,
+            extracted.phrase,
+            extracted.interval_days,
+            tz_name,
+            extracted=slot_extracted,
+        )
+        if rule is None:
+            raise ParseError("Could not store that repeating slot.")
+        rule["series_slots"] = series_slots
+        if extracted.until_on is not None:
+            ends_at = _until_utc(extracted.until_on, tz_name)
+            if ends_at <= fire_at:
+                raise ParseError("The end date must be after the first reminder.")
+            rule["ends_at"] = ends_at.isoformat()
+        parsed.append(
+            ParsedReminder(
+                message=message,
+                fire_at_utc=fire_at,
+                recurrence=extracted.recurrence,
+                recurrence_rule=rule,
+            )
+        )
+    if len(parsed) > _MAX_TIME_SLOTS:
+        raise ParseError("Use at most 8 times in one message.")
+    return parsed
 
 
 def parse_multi_time_reminders(
@@ -822,6 +1071,9 @@ def parse_multi_time_reminders(
     named by the previous time, and otherwise means today.
     """
     now_utc = now_utc or datetime.now(ZoneInfo("UTC"))
+    slotted = parse_weekday_slot_reminders(text, tz_name, now_utc)
+    if slotted is not None:
+        return slotted
     text = normalize_reminder_text(text)
     if "," not in text or len(_clock_tokens(text)) < 2:
         return None
@@ -830,7 +1082,12 @@ def parse_multi_time_reminders(
     if any(not slot for slot in slots):
         raise ParseError("One of the comma-separated times is empty.")
 
-    recurrence, phrase, _remainder, interval_days = _detect_recurrence(text)
+    extracted = _extract_or_clarify(text, tz_name, now_utc)
+    recurrence, phrase, _remainder, interval_days = _detect_recurrence(text, tz_name, now_utc)
+    if extracted.recurrence != RecurrenceKind.NONE:
+        recurrence = extracted.recurrence
+        phrase = extracted.phrase
+        interval_days = extracted.interval_days
     message_bits: list[str] = []
     time_slots: list[tuple[str, str]] = []
     carried_day: str | None = None
@@ -864,21 +1121,35 @@ def parse_multi_time_reminders(
     seen: set[datetime] = set()
     for slot, phrase_for_slot in time_slots:
         try:
-            slot_parsed = parse_reminder_text(phrase_for_slot, tz_name, now_utc=now_utc)
+            if extracted.weekdays or extracted.start_on:
+                fire_at = _first_structured_fire(slot, extracted, tz_name, now_utc)
+            else:
+                slot_parsed = parse_reminder_text(phrase_for_slot, tz_name, now_utc=now_utc)
+                fire_at = slot_parsed.fire_at_utc
         except ParseError as exc:
             raise ParseError(f"Could not use '{slot}': {exc}") from exc
-        fire_at = slot_parsed.fire_at_utc
         if fire_at in seen:
             continue
         seen.add(fire_at)
+        rule = _rule_for_fire(
+            fire_at,
+            recurrence,
+            phrase,
+            interval_days,
+            tz_name,
+            extracted=extracted,
+        )
+        if extracted.until_on is not None and rule is not None:
+            ends_at = _until_utc(extracted.until_on, tz_name)
+            if ends_at <= fire_at:
+                raise ParseError("The end date must be after the first reminder.")
+            rule["ends_at"] = ends_at.isoformat()
         parsed.append(
             ParsedReminder(
                 message=message,
                 fire_at_utc=fire_at,
                 recurrence=recurrence,
-                recurrence_rule=_rule_for_fire(
-                    fire_at, recurrence, phrase, interval_days, tz_name
-                ),
+                recurrence_rule=rule,
             )
         )
     return parsed
