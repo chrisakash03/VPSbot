@@ -9,6 +9,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
+from vpsbot.api.server import start_reminder_api
 from vpsbot.app_state import AppState, set_state
 from vpsbot.bot.deps import BotContext
 from vpsbot.bot.handlers import digest, feeds, groups, reminders, start, timezone
@@ -25,6 +26,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+# SQL debug logs can include reminder text and Idempotency-Key values.
+logging.getLogger("aiosqlite").setLevel(logging.WARNING)
+logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
@@ -80,6 +84,12 @@ async def main() -> None:
     scheduler.schedule_digest_enrich()
     scheduler.schedule_daily_digest()
 
+    reminder_api = await start_reminder_api(
+        settings=settings,
+        session_factory=session_factory,
+        scheduler=scheduler,
+    )
+
     logger.info("Starting long polling")
     try:
         await dp.start_polling(
@@ -87,6 +97,8 @@ async def main() -> None:
             allowed_updates=["message", "callback_query", "my_chat_member"],
         )
     finally:
+        if reminder_api is not None:
+            await reminder_api.cleanup()
         scheduler.shutdown()
         await engine.dispose()
 

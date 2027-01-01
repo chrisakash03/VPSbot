@@ -55,6 +55,8 @@ class Reminder(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime())
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_via_api: Mapped[bool] = mapped_column(Boolean, default=False)
+    notify_thread_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Feed(Base):
@@ -107,6 +109,18 @@ class DigestGroupState(Base):
     group_chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class ApiIdempotencyRecord(Base):
+    """Stores the first result of a reminder-API create so retries stay safe."""
+
+    __tablename__ = "api_idempotency"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
 
 
 class SchedulerAuditLog(Base):

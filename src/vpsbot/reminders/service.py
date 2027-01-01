@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vpsbot.db.models import RecurrenceKind, Reminder
@@ -24,6 +24,8 @@ async def create_reminder_from_spec(
     chat_id: int,
     notify_chat_id: int,
     spec: ScheduleSpec,
+    created_via_api: bool = False,
+    notify_thread_id: int | None = None,
 ) -> Reminder:
     parsed = spec.to_parsed_reminder()
     return await create_reminder(
@@ -36,6 +38,8 @@ async def create_reminder_from_spec(
         recurrence=parsed.recurrence,
         recurrence_rule=parsed.recurrence_rule,
         timezone=spec.timezone,
+        created_via_api=created_via_api,
+        notify_thread_id=notify_thread_id,
     )
 
 
@@ -50,6 +54,8 @@ async def create_reminder(
     recurrence: RecurrenceKind,
     recurrence_rule: dict | None,
     timezone: str | None = None,
+    created_via_api: bool = False,
+    notify_thread_id: int | None = None,
 ) -> Reminder:
     now = datetime.now(ZoneInfo("UTC"))
     reminder = Reminder(
@@ -63,6 +69,8 @@ async def create_reminder(
         created_at=now,
         active=True,
         timezone=timezone,
+        created_via_api=created_via_api,
+        notify_thread_id=notify_thread_id,
     )
     session.add(reminder)
     await session.commit()
@@ -78,6 +86,16 @@ async def list_active_reminders(session: AsyncSession, user_id: int) -> list[Rem
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def count_active_api_reminders(session: AsyncSession, user_id: int) -> int:
+    stmt = select(func.count()).where(
+        Reminder.user_id == user_id,
+        Reminder.active.is_(True),
+        Reminder.created_via_api.is_(True),
+    )
+    result = await session.execute(stmt)
+    return int(result.scalar_one())
 
 
 async def get_reminder(session: AsyncSession, reminder_id: int, user_id: int) -> Reminder | None:
