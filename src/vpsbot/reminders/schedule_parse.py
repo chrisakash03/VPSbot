@@ -77,14 +77,39 @@ _UNTIL_ANCHOR = re.compile(
 )
 _UNTIL_VAGUE = re.compile(r"\buntil\b", re.I)
 _EVERY_LEFTOVER = re.compile(r"\bevery\b", re.I)
-_TIME_TOKEN = re.compile(
-    r"\b(?:\d{1,2}:\d{2}|\d{1,2}\.\d{2}|\d{3,4}|\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?)\b",
+_TIME_CORE = (
+    r"(?:\d{1,2}:\d{2}(?:\s*(?:a\.?m\.?|p\.?m\.?))?|"
+    r"(?:\d{1,2}\.\d{2}|\d{3,4}|\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?))"
+)
+_TIME_TOKEN = re.compile(rf"\b{_TIME_CORE}\b", re.I)
+_COUNT_WORDS = {
+    "once": 1,
+    "twice": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+}
+_COUNT_A_WEEK = re.compile(
+    r"\b(?:(?P<once>once)\s+a\s+week|(?P<twice>twice)\s+a\s+week|"
+    r"(?P<word>three|four|five|six|seven|\d+)\s+times\s+a\s+week)\b",
+    re.I,
+)
+_DAY_TIME = re.compile(
+    rf"\b(?P<day>{_WEEKDAY})\b(?:\s+at)?\s+(?P<time>{_TIME_CORE})\b",
     re.I,
 )
 
 
 class ScheduleClarify(Exception):
     """The schedule is ambiguous, so nothing should be stored."""
+
+
+@dataclass(frozen=True)
+class WeekdaySlot:
+    weekday: int
+    time_token: str
 
 
 @dataclass
@@ -97,6 +122,8 @@ class ExtractedSchedule:
     until_on: date | None = None
     spans: list[tuple[int, int]] = field(default_factory=list)
     phrase: str | None = None
+    weekly_count: int | None = None
+    slots: tuple[WeekdaySlot, ...] = ()
 
     @property
     def has_repeat(self) -> bool:
@@ -146,6 +173,23 @@ def _add_span(spans: list[tuple[int, int]], start: int, end: int) -> None:
     spans.append((start, end))
 
 
+def _merge_connector_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Swallow and/on/at/commas that only join schedule pieces."""
+    if not spans:
+        return spans
+    ordered = sorted(spans)
+    merged = [ordered[0]]
+    connector = re.compile(r"^[\s,]*(?:(?:and|on|at|&|/)\s*)*$", re.I)
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        gap = text[prev_end:start]
+        if start >= prev_end and connector.match(gap):
+            merged[-1] = (prev_start, end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
     if not spans:
         return text
@@ -154,6 +198,63 @@ def blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
         for index in range(max(0, start), min(len(chars), end)):
             chars[index] = " "
     return re.sub(r"\s+", " ", "".join(chars)).strip()
+
+
+def _count_from_match(match: re.Match[str]) -> int:
+    if match.group("once"):
+        return 1
+    if match.group("twice"):
+        return 2
+    word = match.group("word").lower()
+    if word.isdigit():
+        return int(word)
+    return _COUNT_WORDS[word]
+
+
+def extract_weekday_slots(text: str) -> tuple[WeekdaySlot, ...]:
+    """Return per-day or multi-time slots when the clocks are not all the same."""
+    pairs = [
+        WeekdaySlot(WEEKDAY_MAP[match.group("day").lower()], match.group("time"))
+        for match in _DAY_TIME.finditer(text)
+    ]
+    times = [match.group(0) for match in _TIME_TOKEN.finditer(text)]
+    days = [WEEKDAY_MAP[name.lower()] for name in re.findall(_WEEKDAY, text, flags=re.I)]
+    unique_days: list[int] = []
+    for day in days:
+        if day not in unique_days:
+            unique_days.append(day)
+
+    slots: list[WeekdaySlot] = []
+    if len(pairs) >= 2:
+        slots = pairs
+        paired_times = {slot.time_token.lower() for slot in pairs}
+        leftover_times = [token for token in times if token.lower() not in paired_times]
+        if leftover_times and pairs:
+            last_day = pairs[-1].weekday
+            for token in leftover_times:
+                slots.append(WeekdaySlot(last_day, token))
+    elif (
+        len(pairs) == 1
+        and len(times) >= 2
+        and len(unique_days) == 1
+        and re.search(r"\b(?:every|weekly|once|twice|times\s+a\s+week)\b", text, re.I)
+        and not re.search(r"\b(?:today|tomorrow|tonight|next)\b", text, re.I)
+    ):
+        day = pairs[0].weekday
+        slots = [WeekdaySlot(day, token) for token in times]
+    elif len(unique_days) >= 2 and len(times) == 1 and len(pairs) <= 1:
+        slots = [WeekdaySlot(day, times[0]) for day in unique_days]
+    else:
+        return ()
+
+    clocks = {slot.time_token.lower().replace(" ", "") for slot in slots}
+    days_used = {slot.weekday for slot in slots}
+    if len(slots) < 2:
+        return ()
+    if len(clocks) == 1 and len(days_used) >= 2 and len(times) == 1:
+        # Same clock on several days stays one reminder with a weekday set.
+        return ()
+    return tuple(slots)
 
 
 def extract_schedule(
@@ -165,15 +266,27 @@ def extract_schedule(
     extracted = ExtractedSchedule()
     spans: list[tuple[int, int]] = []
 
-    twice = _TWICE_A_WEEK.search(text)
-    if twice:
-        raise ScheduleClarify(
-            "Twice a week needs the days. Try 'every monday and thursday at 9pm'."
-        )
+    count_match = _COUNT_A_WEEK.search(text)
+    if count_match:
+        extracted.weekly_count = _count_from_match(count_match)
+        extracted.recurrence = RecurrenceKind.WEEKLY
+        extracted.interval_weeks = 1
+        extracted.phrase = count_match.group(0)
+        _add_span(spans, count_match.start(), count_match.end())
+
+    slots = extract_weekday_slots(text)
+    extracted.slots = slots
 
     bare_list = _BARE_WEEKDAY_LIST.search(text)
     every_days = _EVERY_WEEKDAYS.search(text)
-    if bare_list and every_days is None:
+    has_clock = text_has_clock(text)
+    if (
+        bare_list
+        and every_days is None
+        and not slots
+        and not (has_clock and extracted.weekly_count)
+        and not (has_clock and re.search(r"\bon\s+", text, re.I))
+    ):
         raise ScheduleClarify(
             "Name the repeat, for example 'every monday and wednesday at 9pm'."
         )
@@ -229,7 +342,25 @@ def extract_schedule(
         extracted.phrase = every_week.group(0)
         _add_span(spans, every_week.start(), every_week.end())
 
-    if every_days:
+    if slots:
+        days = []
+        for slot in slots:
+            if slot.weekday not in days:
+                days.append(slot.weekday)
+        extracted.weekdays = tuple(days)
+        if extracted.recurrence == RecurrenceKind.NONE:
+            extracted.recurrence = RecurrenceKind.WEEKLY
+            extracted.interval_weeks = 1
+        for match in _DAY_TIME.finditer(text):
+            _add_span(spans, match.start(), match.end())
+        for match in _TIME_TOKEN.finditer(text):
+            _add_span(spans, match.start(), match.end())
+        for match in re.finditer(rf"\b{_WEEKDAY}\b", text, flags=re.I):
+            _add_span(spans, match.start(), match.end())
+        extracted.phrase = extracted.phrase or "weekday slots"
+        for match in re.finditer(r"\bevery\b", text, flags=re.I):
+            _add_span(spans, match.start(), match.end())
+    elif every_days:
         days = _parse_weekday_list(every_days.group("days"))
         extracted.weekdays = days
         if extracted.recurrence == RecurrenceKind.NONE:
@@ -263,6 +394,13 @@ def extract_schedule(
             extracted.interval_weeks = 1
         extracted.phrase = extracted.phrase or weekends_word.group(0)
         _add_span(spans, weekends_word.start(), weekends_word.end())
+    elif bare_list and has_clock and not extracted.weekdays:
+        extracted.weekdays = _parse_weekday_list(bare_list.group("days"))
+        if extracted.recurrence == RecurrenceKind.NONE:
+            extracted.recurrence = RecurrenceKind.WEEKLY
+            extracted.interval_weeks = 1
+        extracted.phrase = extracted.phrase or bare_list.group(0)
+        _add_span(spans, bare_list.start(), bare_list.end())
 
     if extracted.has_repeat and not extracted.weekdays:
         on_days = _ON_WEEKDAY_LIST.search(text)
@@ -293,6 +431,22 @@ def extract_schedule(
         raise ScheduleClarify(
             "Give a full end date, for example 'until 1 March 2027'."
         )
+
+    spans = _merge_connector_spans(text, spans)
+    named_days = extracted.weekdays or tuple(slot.weekday for slot in extracted.slots)
+    if extracted.weekly_count is not None:
+        if not named_days:
+            raise ScheduleClarify(
+                "Twice a week needs the days. Try 'every monday and thursday at 9pm'."
+                if extracted.weekly_count == 2
+                else f"{extracted.weekly_count} times a week needs the days named."
+            )
+        if len(named_days) != extracted.weekly_count:
+            raise ScheduleClarify(
+                f"That says {extracted.weekly_count} times a week, but "
+                f"{len(named_days)} days were named. Name exactly "
+                f"{extracted.weekly_count} days."
+            )
 
     remainder = blank_spans(text, spans)
     leftover_every = _EVERY_LEFTOVER.search(remainder)
@@ -327,6 +481,31 @@ def format_weekday_list(weekdays: tuple[int, ...] | list[int]) -> str:
     return ", ".join(weekday_short(day) for day in days)
 
 
+def format_slot_clock(hour: int, minute: int) -> str:
+    return f"{hour:02d}:{minute:02d}"
+
+
+def format_series_slots(
+    kind: RecurrenceKind | str,
+    slots: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    interval_weeks: int | None = None,
+) -> str:
+    kind_value = kind.value if isinstance(kind, RecurrenceKind) else str(kind)
+    weeks = interval_weeks
+    if weeks is None:
+        weeks = 2 if kind_value == RecurrenceKind.FORTNIGHTLY.value else 1
+    bits = [
+        f"{weekday_short(int(slot['weekday']))} {format_slot_clock(int(slot['hour']), int(slot['minute']))}"
+        for slot in slots
+    ]
+    joined = ", ".join(bits)
+    if weeks == 1:
+        return f"weekly on {joined}"
+    if weeks == 2:
+        return f"every 2 weeks on {joined}"
+    return f"every {weeks} weeks on {joined}"
+
+
 def format_recurrence_label(
     kind: RecurrenceKind | str,
     *,
@@ -334,7 +513,10 @@ def format_recurrence_label(
     interval_weeks: int | None = None,
     interval_days: int | None = None,
     weekday: int | None = None,
+    series_slots: list[dict[str, Any]] | None = None,
 ) -> str:
+    if series_slots:
+        return format_series_slots(kind, series_slots, interval_weeks)
     kind_value = kind.value if isinstance(kind, RecurrenceKind) else str(kind)
     days = tuple(weekdays or ())
     if not days and weekday is not None:

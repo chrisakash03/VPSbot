@@ -13,6 +13,7 @@ def recurrence_label_for_spec(spec: ScheduleSpec) -> str:
         interval_weeks=spec.interval_weeks,
         interval_days=spec.interval_days,
         weekday=spec.weekday,
+        series_slots=spec.series_slots,
     )
 
 
@@ -24,6 +25,7 @@ def recurrence_label_for_rule(kind: str, rule: dict | None) -> str:
         interval_weeks=rule.get("interval_weeks"),
         interval_days=rule.get("interval_days"),
         weekday=rule.get("weekday"),
+        series_slots=rule.get("series_slots"),
     )
 
 
@@ -56,6 +58,7 @@ def format_multi_schedule_summary(
     tz_name: str,
     *,
     deliver_via_pm: bool = False,
+    reminder_ids: list[int] | None = None,
 ) -> str:
     """One reply listing each fire time, in the order the user typed them."""
     message = specs[0].message
@@ -63,8 +66,16 @@ def format_multi_schedule_summary(
         opener = f"Got it — I'll DM you about '{message}' at:"
     else:
         opener = f"Got it — I'll remind this chat about '{message}' at:"
-    lines = [opener, *[format_local_labeled(spec.start_at_utc, tz_name) for spec in specs]]
+    lines = [opener]
+    for index, spec in enumerate(specs):
+        when = format_local_labeled(spec.start_at_utc, tz_name)
+        if reminder_ids and index < len(reminder_ids):
+            lines.append(f"#{reminder_ids[index]}: {when}")
+        else:
+            lines.append(when)
     _append_repeat_lines(lines, specs[0], tz_name)
+    if reminder_ids and len(reminder_ids) > 1:
+        lines.append("Cancel one id to remove only that slot.")
     return "\n".join(lines)
 
 

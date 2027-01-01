@@ -26,6 +26,8 @@ def help_text() -> str:
         "`/r every day at 9am`\n"
         "`/r every monday at 8pm`\n"
         "`/r every monday and wednesday at 9pm`\n"
+        "`/r gym twice a week on tuesdays 6pm and thursdays 8pm`\n"
+        "`/r every tue 6pm and thu 8pm`\n"
         "`/r look for internships fortnightly at 9pm`\n"
         "`/r look for internships fortnightly from 1 January 2027 9pm`\n"
         "`/r every day at 9am for 3 times`\n"

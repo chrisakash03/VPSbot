@@ -135,6 +135,7 @@ async def process_reminder_request(
                 specs,
                 tz_name,
                 deliver_via_pm=deliver_via_pm,
+                reminder_ids=[reminder.id for reminder in reminders],
             )
         )
         return

@@ -57,6 +57,7 @@ def reminder_payload(reminder: Reminder, default_tz: str) -> dict:
         "weekdays": (load_rule(reminder.recurrence_rule) or {}).get("weekdays"),
         "interval_weeks": (load_rule(reminder.recurrence_rule) or {}).get("interval_weeks"),
         "interval_days": (load_rule(reminder.recurrence_rule) or {}).get("interval_days"),
+        "series_slots": (load_rule(reminder.recurrence_rule) or {}).get("series_slots"),
     }
 
 
@@ -74,6 +75,7 @@ def spec_preview(spec: ScheduleSpec, tz_name: str) -> dict:
         "weekdays": spec.weekdays,
         "interval_weeks": spec.interval_weeks,
         "interval_days": spec.interval_days,
+        "series_slots": spec.series_slots,
     }
 
 

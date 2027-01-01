@@ -231,3 +231,108 @@ def test_biweekly_label_documents_two_weeks():
     assert "2 weeks" in format_recurrence_label(
         RecurrenceKind.FORTNIGHTLY, weekdays=[4], interval_weeks=2
     )
+
+
+def _slot_parse(text: str):
+    cleaned, zone = extract_zone_modifier(text)
+    multi = parse_multi_time_reminders(cleaned, zone or PARIS, now_utc=NOW)
+    if multi:
+        return multi
+    return [_parse(text)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "gym twice a week on tuesdays 6pm and thursdays 8pm /paris",
+        "gym every tue 6pm and thu 8pm /paris",
+        "gym tuesdays at 6pm and thursdays at 8pm /paris",
+        "gym on tue at 18:00, thu at 20:00 /paris",
+    ],
+)
+def test_tue_thu_per_day_times(text):
+    parsed = _slot_parse(text)
+    assert len(parsed) == 2
+    assert {item.message for item in parsed} == {"gym"}
+    locals_ = [_local(item) for item in parsed]
+    assert [(item.day, item.hour, item.minute) for item in locals_] == [(5, 18, 0), (7, 20, 0)]
+    assert locals_[0].strftime("%A") == "Tuesday"
+    assert locals_[1].strftime("%A") == "Thursday"
+    specs = [parsed_reminder_to_spec(item) for item in parsed]
+    assert recurrence_label_for_spec(specs[0]) == "weekly on Tue 18:00, Thu 20:00"
+    summary = format_schedule_summary(specs[0], PARIS)
+    assert "Repeats: weekly on Tue 18:00, Thu 20:00." in summary
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "gym mon 9am, wed 2pm and fri 5pm",
+            [(4, 9, 0), (6, 14, 0), (8, 17, 0)],
+        ),
+        (
+            "gym every monday 9am and 5pm",
+            [(4, 9, 0), (4, 17, 0)],
+        ),
+        (
+            "gym fortnightly on tue 6pm and thu 8pm",
+            [(5, 18, 0), (7, 20, 0)],
+        ),
+    ],
+)
+def test_other_per_day_time_permutations(text, expected):
+    parsed = _slot_parse(text)
+    assert [(_local(item).day, _local(item).hour, _local(item).minute) for item in parsed] == expected
+    assert {item.message for item in parsed} == {"gym"}
+    if "fortnightly" in text:
+        assert {item.recurrence for item in parsed} == {RecurrenceKind.FORTNIGHTLY}
+        assert recurrence_label_for_spec(parsed_reminder_to_spec(parsed[0])).startswith(
+            "every 2 weeks on Tue 18:00, Thu 20:00"
+        )
+
+
+def test_same_time_twice_a_week_stays_one_reminder():
+    parsed = _parse("gym twice a week on tue and thu 6pm")
+    local = _local(parsed)
+    assert parsed.message == "gym"
+    assert parsed.recurrence_rule["weekdays"] == [1, 3]
+    assert (local.day, local.hour) == (5, 18)
+    assert recurrence_label_for_spec(parsed_reminder_to_spec(parsed)) == "weekly on Tue, Thu"
+
+
+def test_three_times_a_week_same_clock():
+    parsed = _parse("gym three times a week on mon, wed, fri 7am")
+    assert parsed.message == "gym"
+    assert parsed.recurrence_rule["weekdays"] == [0, 2, 4]
+    assert _local(parsed).hour == 7
+    assert _local(parsed).day == 4
+
+
+def test_count_mismatch_and_missing_days_ask():
+    with pytest.raises(ClarifyError, match="exactly 2 days"):
+        _parse("gym twice a week on mon, wed, fri 7am")
+    with pytest.raises(ClarifyError, match="needs the days"):
+        _parse("gym twice a week")
+
+
+def test_slots_keep_from_and_until():
+    parsed = _slot_parse(
+        "gym twice a week on tue 6pm and thu 8pm from 1 January 2027 until 1 March 2027"
+    )
+    assert len(parsed) == 2
+    assert parsed[0].recurrence_rule["ends_at"]
+    assert _local(parsed[0]).day == 5
+    assert {item.message for item in parsed} == {"gym"}
+
+
+def test_comma_times_still_work_after_slot_parser():
+    now = datetime(2026, 10, 21, 23, 0, tzinfo=ZoneInfo("UTC"))
+    parsed = parse_multi_time_reminders(
+        "take meds at 8am, 3pm, 8pm",
+        "Asia/Singapore",
+        now_utc=now,
+    )
+    assert parsed is not None
+    assert len(parsed) == 3
+    assert {item.message for item in parsed} == {"take meds"}

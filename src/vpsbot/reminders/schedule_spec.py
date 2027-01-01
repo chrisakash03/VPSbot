@@ -47,6 +47,7 @@ class ScheduleSpec:
     interval_weeks: int | None = None
     weekday: int | None = None
     weekdays: list[int] | None = None
+    series_slots: list[dict] | None = None
     end: ScheduleEnd = field(default_factory=ScheduleEnd)
     source: ParseSource = ParseSource.FAST
     review: ReviewAction = ReviewAction.AUTO
@@ -82,6 +83,8 @@ class ScheduleSpec:
                 rule["interval_days"] = self.interval_days
             if self.interval_weeks is not None:
                 rule["interval_weeks"] = self.interval_weeks
+            if self.series_slots:
+                rule["series_slots"] = list(self.series_slots)
             if self.end.kind == EndKind.UNTIL_UTC and self.end.until_utc:
                 rule["ends_at"] = self.end.until_utc.isoformat()
             if self.end.kind == EndKind.MAX_OCCURRENCES and self.end.remaining_occurrences:
@@ -108,6 +111,7 @@ class ScheduleSpec:
             "interval_weeks": self.interval_weeks,
             "weekday": self.weekday,
             "weekdays": self.weekdays,
+            "series_slots": self.series_slots,
             "end": {
                 "kind": self.end.kind.value,
                 "until_utc": self.end.until_utc.isoformat() if self.end.until_utc else None,
@@ -136,6 +140,7 @@ class ScheduleSpec:
             interval_weeks=data.get("interval_weeks"),
             weekday=data.get("weekday"),
             weekdays=data.get("weekdays"),
+            series_slots=data.get("series_slots"),
             end=ScheduleEnd(
                 kind=EndKind(end_data.get("kind", "none")),
                 until_utc=datetime.fromisoformat(until) if until else None,
@@ -181,6 +186,7 @@ def parsed_reminder_to_spec(parsed: ParsedReminder, source: ParseSource = ParseS
         interval_weeks=rule.get("interval_weeks"),
         weekday=int(weekday) if weekday is not None else None,
         weekdays=weekdays,
+        series_slots=rule.get("series_slots"),
         end=end,
         source=source,
         review=ReviewAction.AUTO,
