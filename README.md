@@ -150,7 +150,7 @@ Caddy's default `reverse_proxy` already sends `X-Forwarded-For`. No extra Caddy 
 
 ### Complex reminders (Jev)
 
-Simple `/r` phrases use **dateparser + regex** (fast, no API). Complex patterns (e.g. `every 2 days at 8pm for 2 weeks`) trigger **Jev** when `JEV_ENABLED=true` and `TYPESAFE_API_KEY` is set.
+Simple `/r` phrases use **dateparser + regex** (fast, no API). Repeats include `every monday and wednesday`, `weekdays`, `fortnightly` / `biweekly` (every 2 weeks), `every N weeks`, and `from` / `until` dates. `twice a week` asks which days. Complex leftover patterns can still go to **Jev** when `JEV_ENABLED=true` and `TYPESAFE_API_KEY` is set.
 
 - Confidence ≥ `JEV_CONFIDENCE_AUTO` → schedule immediately
 - Between `JEV_CONFIDENCE_MIN` and auto → inline **confirm**

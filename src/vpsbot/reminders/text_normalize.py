@@ -44,7 +44,13 @@ _WEEKDAY_ABBREV_MAP = {
     "sat": "saturday",
     "sun": "sunday",
 }
-_ABBREV_PREP = re.compile(r"\b(?:this|next|coming|on|by|every)\s+$", re.I)
+_ABBREV_PREP = re.compile(
+    r"\b(?:this|next|coming|on|by|every)\s+$"
+    r"|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)"
+    r"\s*(?:,|/|&|and)\s*$",
+    re.I,
+)
 _ABBREV_BEFORE_CLOCK = re.compile(
     r"^\s*(?:at|on|by|around)?\s*(?:\d{1,2}(?::\d{2}|\.\d{2})?|\d{3,4})\s*(?:a\.?m\.?|p\.?m\.?)\b",
     re.I,

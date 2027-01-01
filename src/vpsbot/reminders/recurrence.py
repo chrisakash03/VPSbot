@@ -49,31 +49,8 @@ def next_occurrence(
             candidate += timedelta(days=1)
         return candidate
 
-    if kind == RecurrenceKind.WEEKLY:
-        weekday = rule.get("weekday")
-        if weekday is None:
-            weekday = anchor.weekday()
-        candidate = cursor.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        days_ahead = (int(weekday) - candidate.weekday()) % 7
-        candidate += timedelta(days=days_ahead)
-        if candidate <= after_utc:
-            candidate += timedelta(days=7)
-        return candidate
-
-    if kind == RecurrenceKind.FORTNIGHTLY:
-        weekday = int(rule.get("weekday", anchor.weekday()))
-        candidate = cursor.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        days_since = (candidate.date() - anchor.date()).days
-        weeks_since = max(0, days_since // 7)
-        if weeks_since % 2 != 0:
-            weeks_since += 1
-        candidate = anchor + timedelta(weeks=weeks_since)
-        candidate = candidate.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        while candidate.weekday() != weekday:
-            candidate += timedelta(days=1)
-        if candidate <= after_utc:
-            candidate += timedelta(weeks=2)
-        return candidate
+    if kind in {RecurrenceKind.WEEKLY, RecurrenceKind.FORTNIGHTLY}:
+        return _next_weekly_utc(kind, rule, after_utc, anchor, hour, minute)
 
     if kind == RecurrenceKind.MONTHLY:
         day = int(rule.get("day", anchor.day))
@@ -150,19 +127,8 @@ def _next_in_zone(
             candidate = _wall(tz, day + timedelta(days=1), hour, minute)
         return candidate.astimezone(ZoneInfo("UTC"))
 
-    if kind == RecurrenceKind.WEEKLY:
-        weekday = rule.get("weekday")
-        if weekday is None:
-            weekday = anchor_local.weekday()
-        day = cursor_local.date()
-        day = day + timedelta(days=(int(weekday) - day.weekday()) % 7)
-        candidate = _wall(tz, day, hour, minute)
-        if candidate <= after_utc:
-            candidate = _wall(tz, day + timedelta(days=7), hour, minute)
-        return candidate.astimezone(ZoneInfo("UTC"))
-
-    if kind == RecurrenceKind.FORTNIGHTLY:
-        return _step_local_days(anchor_local.date(), 14, hour, minute, tz, after_utc)
+    if kind in {RecurrenceKind.WEEKLY, RecurrenceKind.FORTNIGHTLY}:
+        return _next_weekly_local(kind, rule, after_utc, anchor_local, hour, minute, tz)
 
     if kind == RecurrenceKind.MONTHLY:
         day_num = int(rule.get("day", anchor_local.day))
@@ -187,6 +153,81 @@ def _next_in_zone(
         return _step_local_days(anchor_local.date(), step, hour, minute, tz, after_utc)
 
     raise ValueError(f"Unsupported recurrence kind: {kind}")
+
+
+def weekdays_from_rule(rule: dict[str, Any], anchor_weekday: int) -> list[int]:
+    raw = rule.get("weekdays")
+    if isinstance(raw, list) and raw:
+        days = sorted({int(day) for day in raw if 0 <= int(day) <= 6})
+        if days:
+            return days
+    weekday = rule.get("weekday")
+    if weekday is None:
+        return [anchor_weekday]
+    return [int(weekday)]
+
+
+def interval_weeks_from_rule(kind: RecurrenceKind, rule: dict[str, Any]) -> int:
+    raw = rule.get("interval_weeks")
+    if raw is not None:
+        return max(1, int(raw))
+    if kind == RecurrenceKind.FORTNIGHTLY:
+        return 2
+    return 1
+
+
+def _week_monday(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
+def _on_interval_week(day: date, anchor_day: date, interval_weeks: int) -> bool:
+    if interval_weeks <= 1:
+        return True
+    weeks = (_week_monday(day) - _week_monday(anchor_day)).days // 7
+    return weeks % interval_weeks == 0
+
+
+def _next_weekly_utc(
+    kind: RecurrenceKind,
+    rule: dict[str, Any],
+    after_utc: datetime,
+    anchor: datetime,
+    hour: int,
+    minute: int,
+) -> datetime:
+    weekdays = weekdays_from_rule(rule, anchor.weekday())
+    interval = interval_weeks_from_rule(kind, rule)
+    day = after_utc.date()
+    for _ in range(400):
+        if day.weekday() in weekdays and _on_interval_week(day, anchor.date(), interval):
+            candidate = datetime(
+                day.year, day.month, day.day, hour, minute, tzinfo=ZoneInfo("UTC")
+            )
+            if candidate > after_utc:
+                return candidate
+        day += timedelta(days=1)
+    raise ValueError("Could not find the next weekly occurrence")
+
+
+def _next_weekly_local(
+    kind: RecurrenceKind,
+    rule: dict[str, Any],
+    after_utc: datetime,
+    anchor_local: datetime,
+    hour: int,
+    minute: int,
+    tz: ZoneInfo,
+) -> datetime:
+    weekdays = weekdays_from_rule(rule, anchor_local.weekday())
+    interval = interval_weeks_from_rule(kind, rule)
+    day = after_utc.astimezone(tz).date()
+    for _ in range(400):
+        if day.weekday() in weekdays and _on_interval_week(day, anchor_local.date(), interval):
+            candidate = _wall(tz, day, hour, minute)
+            if candidate > after_utc:
+                return candidate.astimezone(ZoneInfo("UTC"))
+        day += timedelta(days=1)
+    raise ValueError("Could not find the next weekly occurrence")
 
 
 def _wall(tz: ZoneInfo, day: date, hour: int, minute: int) -> datetime:

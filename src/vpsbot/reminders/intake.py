@@ -10,7 +10,9 @@ from vpsbot.bot.delivery import strip_pm_modifier
 from vpsbot.config import Settings
 from vpsbot.db.models import Reminder
 from vpsbot.reminders.bounds import apply_end_bound_from_text
+from vpsbot.reminders.formatting import recurrence_label_for_rule, recurrence_label_for_spec
 from vpsbot.reminders.parsing import ParseError, parse_multi_time_reminders
+from vpsbot.reminders.recurrence import load_rule
 from vpsbot.reminders.pipeline import parse_reminder_pipeline
 from vpsbot.reminders.prefs import get_user_timezone
 from vpsbot.reminders.schedule_spec import (
@@ -49,6 +51,12 @@ def reminder_payload(reminder: Reminder, default_tz: str) -> dict:
         "timezone": zone,
         "fire_at_label": format_local_labeled(fire_at, zone),
         "recurrence": reminder.recurrence,
+        "recurrence_label": recurrence_label_for_rule(
+            reminder.recurrence, load_rule(reminder.recurrence_rule)
+        ),
+        "weekdays": (load_rule(reminder.recurrence_rule) or {}).get("weekdays"),
+        "interval_weeks": (load_rule(reminder.recurrence_rule) or {}).get("interval_weeks"),
+        "interval_days": (load_rule(reminder.recurrence_rule) or {}).get("interval_days"),
     }
 
 
@@ -62,6 +70,10 @@ def spec_preview(spec: ScheduleSpec, tz_name: str) -> dict:
         "timezone": zone,
         "fire_at_label": format_local_labeled(fire_at, zone),
         "recurrence": spec.recurrence.value,
+        "recurrence_label": recurrence_label_for_spec(spec),
+        "weekdays": spec.weekdays,
+        "interval_weeks": spec.interval_weeks,
+        "interval_days": spec.interval_days,
     }
 
 
